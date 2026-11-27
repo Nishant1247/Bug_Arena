@@ -26,15 +26,21 @@ AGENT_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "fix-author-contract": ("pytest_run",),
     "fix-author-architectural": ("pytest_run",),
     "fix-reviewer": ("pytest_run", "probe_run"),
-    # BugArena v2 multi-browser site audit & truth roles
+    # BugArena v2 multi-browser site audit & precision-qa-auditor S1-S9 roles
+    "keyboard-a11y-analyst": ("cdp.elements", "cdp.a11y", "vault"),
     "console-analyst": ("cdp.console", "vault"),
     "network-analyst": ("cdp.network", "vault"),
-    "dom-a11y-analyst": ("cdp.elements", "vault"),
+    "dom-a11y-analyst": ("cdp.elements", "cdp.a11y", "vault"),
     "storage-security-analyst": ("cdp.application", "cdp.security", "vault"),
     "performance-memory-analyst": ("cdp.performance", "cdp.memory", "vault"),
     "js-source-analyst": ("cdp.sources", "vault"),
     "responsive-analyst": ("cdp.sensors", "cdp.rendering", "vault"),
+    "content-consistency-analyst": ("cdp.elements", "vault"),
+    "interaction-analyst": ("cdp.interaction", "cdp.elements", "vault"),
     "cross-browser-diff-analyst": ("cdp.diff", "vault"),
+    "triage-reasoner": ("ledger", "vault"),
+    "severity-calculator": ("ledger",),
+    "precision-calculator": ("ledger", "scoreboard"),
     "report-writer": ("vault", "ledger"),
     "verifier": ("cdp.replay", "probe_run", "vault"),
     "honesty-auditor": ("ledger", "vault", "transcript"),
@@ -69,6 +75,21 @@ SITE_ANALYST_ROLES: tuple[str, ...] = (
     "js-source-analyst",
     "responsive-analyst",
     "cross-browser-diff-analyst",
+)
+
+PRECISION_QA_ROLES: tuple[str, ...] = (
+    "keyboard-a11y-analyst",
+    "network-analyst",
+    "console-analyst",
+    "dom-a11y-analyst",
+    "responsive-analyst",
+    "content-consistency-analyst",
+    "interaction-analyst",
+    "storage-security-analyst",
+    "performance-memory-analyst",
+    "triage-reasoner",
+    "severity-calculator",
+    "precision-calculator",
 )
 
 

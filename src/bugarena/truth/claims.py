@@ -91,6 +91,11 @@ class Claim(BaseModel):
     origin: str = "bugarena"
     user_assisted: bool = False
     clean_replay_verified: bool = False
+    root_cause_key: str = ""
+    impact: str = ""
+    intermittent: bool = False
+    affected_locations: tuple[str, ...] = ()
+    subagent_packet: dict[str, Any] | None = None
 
     @field_validator("id")
     @classmethod
@@ -308,6 +313,22 @@ class ClaimLedger:
                 )
                 self._save()
                 return updated
+
+            if verdict == "CONFIRMED" and claim.root_cause_key:
+                dup = next(
+                    (
+                        other.id
+                        for other in self._claims.values()
+                        if other.id != claim_id
+                        and other.status == ClaimStatus.CONFIRMED
+                        and other.root_cause_key == claim.root_cause_key
+                    ),
+                    None,
+                )
+                if dup is not None:
+                    raise ValueError(
+                        f"Duplicate root_cause_key {claim.root_cause_key!r}: already CONFIRMED under claim '{dup}'."
+                    )
 
             new_status = ClaimStatus(verdict)
             updated = claim.model_copy(

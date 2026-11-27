@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T17:18:13+00:00`
+- **Generated (UTC):** `2026-11-27T19:00:12+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `674a093`
-- **Tracked Files:** `208` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `3166dae`
+- **Tracked Files:** `217` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (181 passed, 6 deselected in 83.24s (0:01:23))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (186 passed, 6 deselected in 101.41s (0:01:41))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -67,14 +67,14 @@ Total registered tools: **38**
 ## Coverage Matrix
 | Area | Files | Static Read | Dynamic / Tested | Findings |
 | :--- | :---: | :---: | :---: | :--- |
-| `agents` | 30 | YES | YES | - |
+| `agents` | 36 | YES | YES | - |
 | `audit` | 12 | YES | YES | - |
 | `browser` | 5 | YES | YES | - |
 | `config` | 1 | YES | YES | - |
 | `discovery` | 4 | YES | YES | - |
-| `docs` | 20 | YES | YES | - |
+| `docs` | 21 | YES | YES | - |
 | `evaluation` | 4 | YES | YES | - |
-| `inspect` | 5 | YES | YES | - |
+| `inspect` | 6 | YES | YES | - |
 | `linking` | 2 | YES | YES | - |
 | `models` | 6 | YES | YES | - |
 | `packaging` | 4 | YES | YES | - |
@@ -86,7 +86,7 @@ Total registered tools: **38**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 73 | YES | YES | - |
+| `tests` | 74 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `3166dae chore(watch): harden security, truth verification, and traceability`
 - `674a093 feat(watch): wire truth/safety gating, visible audit defaults, replay & verify pack`
 - `192c11f feat(watch): add bounded screencast recorder and CSP-hardened offline replay`
 - `a298aca feat(watch): add authenticated Starlette dashboard, 12 Watch MCP tools, and narration`
@@ -107,28 +108,21 @@ No open audit findings detected in the current codebase.
 - `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
 - `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
 - `6b0a52b docs: complete v2 requirements traceability with observed proof`
-- `9ee6cc8 fix(hardening): close fail-open ACLs, SSRF origin check, robots pre-nav, and error surfacing`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
 M  PROJECT_REPORT.md
-M  docs/DEVIATIONS.md
-A  docs/WATCH_TRACE.md
-M  src/bugarena/browser/cdp.py
-M  src/bugarena/browser/cursor.py
-M  src/bugarena/inspect/runner.py
-M  src/bugarena/inspect/site_audit.py
-M  src/bugarena/reporting/v2_report.py
+A  docs/PRECISION_QA_PLAN.md
+A  src/bugarena/agents/prompts/content_consistency_analyst.md
+A  src/bugarena/agents/prompts/interaction_analyst.md
+A  src/bugarena/agents/prompts/keyboard_a11y_analyst.md
+A  src/bugarena/agents/prompts/precision_calculator.md
+A  src/bugarena/agents/prompts/severity_calculator.md
+A  src/bugarena/agents/prompts/triage_reasoner.md
+M  src/bugarena/agents/registry.py
+A  src/bugarena/inspect/precision.py
 M  src/bugarena/truth/claims.py
-M  src/bugarena/truth/scoreboard.py
-M  src/bugarena/verify/pack.py
-M  src/bugarena/watch/dashboard/app.py
-M  src/bugarena/watch/events.py
-M  src/bugarena/watch/plan.py
-M  src/bugarena/watch/screencast.py
-M  src/bugarena/watch/shield.py
-M  src/bugarena/watch/windows.py
-A  tests/unit/test_watch_hardening.py
+A  tests/unit/test_precision_qa.py
 ?? bug_report_ecc/
 ```
 
