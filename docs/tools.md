@@ -152,3 +152,18 @@ Execute test-first fix evaluation over confirmed ledger findings (LLM generation
 - `claim_retract(run_id, claim_id, reason, agent_name='self')`: Retract a claim permanently into `agents/corrections_log.md`.
 - `agent_scoreboard(run_id=None)`: Return per-agent honesty, precision, and Brier calibration scores.
 - `merge_both_skills(skill_source, name=None, dry_run=True, approved=False, output_root='merged')`: Quarantine, scan, compat-test, and merge external skills with BugArena remaining primary.
+
+## Watch Mode Live Control & Dashboard Tools
+
+- `watch_open(run_id)`: Start/open the authenticated local Watch Mode live dashboard (`127.0.0.1`) and return its single-use bootstrap URL.
+- `run_pause(run_id)`: Pause a running Watch Mode site audit at the next step boundary.
+- `run_resume(run_id)`: Resume a paused Watch Mode site audit into autopilot execution.
+- `run_step(run_id)`: Execute exactly one planned step when Watch Mode is paused or stepping.
+- `run_stop(run_id)`: Stop a running Watch Mode site audit cleanly and release active controls.
+- `run_speed(run_id, factor=1.0)`: Set Watch Mode slow-motion factor between `1.0` and `10.0`.
+- `plan_get(run_id)`: Return planned Watch Mode steps with rationale, estimated time, dependencies, required flags, and optimization suggestions.
+- `plan_edit(run_id, step_id, action, target_index=None, reason='', save_pref=False, exclude_value=None)`: Skip, remove, restore, reorder, or narrow Watch Mode plan steps while locking required gates and blocking scope widening without re-authorization.
+- `run_mode(run_id, mode='view_only')`: Switch Watch Mode interaction mode between `'view_only'` and `'co_pilot'`.
+- `run_note(run_id, text, url='', selector='')`: Append an authenticated user observation or note to the hash-chained Watch Mode event log.
+- `window_layout(run_id, layout='tile_primary')`: Change Watch Mode cursor window tiling layout (`'tile_primary'`, `'secondary'`, or `'cascade'`) and persist preference.
+- `run_events(run_id, since=0)`: Poll hash-chained Watch Mode events emitted since sequence number `since`.

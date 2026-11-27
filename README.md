@@ -187,6 +187,18 @@ These illustrate tool names and arguments; use your client's MCP interface to se
 | `claim_retract` | Retract a claim into immutable `corrections_log.md` |
 | `agent_scoreboard` | Return per-agent honesty, precision, and Brier calibration scores |
 | `merge_both_skills` | Quarantine, scan, compatibility-test, and merge an external skill with BugArena primary |
+| `watch_open` | Start and open the authenticated local Watch Mode live dashboard |
+| `run_pause` | Pause an active Watch Mode site audit at the next step boundary |
+| `run_resume` | Resume a paused Watch Mode site audit into autopilot execution |
+| `run_step` | Advance exactly one step in a paused or stepping Watch Mode run |
+| `run_stop` | Stop a running Watch Mode site audit cleanly |
+| `run_speed` | Adjust Watch Mode slow-motion factor between `1.0x` and `10.0x` |
+| `plan_get` | Return planned Watch Mode steps with rationale, dependencies, and suggestions |
+| `plan_edit` | Skip, remove, restore, reorder, or narrow Watch Mode plan steps safely |
+| `run_mode` | Switch Watch Mode interaction mode between `view_only` and `co_pilot` |
+| `run_note` | Record an authenticated user note or observation into the hash-chained run log |
+| `window_layout` | Change Watch Mode cursor window tiling layout and persist preference |
+| `run_events` | Poll hash-chained Watch Mode run events since sequence number `since` |
 
 [Full signatures, defaults and descriptions →](docs/tools.md)
 

@@ -1,6 +1,7 @@
 """BugArena Watch Mode package: visible windows, live control, input shield, dashboard, and replay."""
 
 from bugarena.watch.control import ControlState, InteractionMode, PaceMode, RunController
+from bugarena.watch.dashboard import WatchDashboardServer, html_safe_json
 from bugarena.watch.events import RunEvent, RunEventBus
 from bugarena.watch.focus import (
     enumerate_pid_windows,
@@ -33,6 +34,7 @@ __all__ = [
     "RunPlanManager",
     "ScopeWideningError",
     "StepState",
+    "WatchDashboardServer",
     "apply_window_bounds",
     "build_launch_args",
     "compute_tile_bounds",
@@ -40,6 +42,7 @@ __all__ = [
     "get_foreground_hwnd",
     "get_monitors",
     "has_display",
+    "html_safe_json",
     "inject_watch_chrome",
     "install_page_shield",
     "is_window_minimized",

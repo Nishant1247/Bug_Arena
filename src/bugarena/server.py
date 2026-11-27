@@ -721,6 +721,10 @@ _SENSITIVE_DICT_KEYS = frozenset({
     "password",
     "api_key",
     "apikey",
+    "watch_token",
+    "csrf_token",
+    "cookie_secret",
+    "bootstrap_code",
 })
 
 
@@ -1154,6 +1158,146 @@ async def merge_both_skills(
         output_root=output_root,
     )
     return _scrub_payload(res)
+
+
+@mcp.tool(description="Start/open the authenticated local Watch Mode live dashboard and return its single-use bootstrap URL.")
+async def watch_open(
+    run_id: str,
+    open_browser: bool = True,
+    session_token: str = "",
+) -> dict[str, Any]:
+    """Ensure the authenticated local dashboard server is running and return a single-use bootstrap URL."""
+    import os
+    import webbrowser
+
+    _authorize_v2_tool(run_id, "watch_open", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    dash = rt["dashboard"]
+    await asyncio.to_thread(dash.start)
+    boot_url = dash.create_bootstrap_url()
+    opened = False
+    if open_browser and os.environ.get("BUGARENA_NO_BROWSER_OPEN") != "1":
+        opened = await asyncio.to_thread(webbrowser.open, boot_url)
+    return {
+        "run_id": run_id,
+        "dashboard_base_url": dash.base_url,
+        "dashboard_url": boot_url,
+        "browser_opened": bool(opened),
+    }
+
+
+@mcp.tool(description="Pause a running Watch Mode site audit at the next step boundary.")
+async def run_pause(run_id: str, reason: str = "", session_token: str = "") -> dict[str, Any]:
+    """Pause step execution cleanly at the next step boundary."""
+    _authorize_v2_tool(run_id, "run_pause", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    await asyncio.to_thread(rt["controller"].pause, actor="mcp_tool", reason=reason)
+    return _scrub_payload({"run_id": run_id, "controller": rt["controller"].snapshot()})
+
+
+@mcp.tool(description="Resume a paused Watch Mode site audit into autopilot execution.")
+async def run_resume(run_id: str, session_token: str = "") -> dict[str, Any]:
+    """Resume autopilot execution."""
+    _authorize_v2_tool(run_id, "run_resume", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    await asyncio.to_thread(rt["controller"].resume, actor="mcp_tool")
+    return _scrub_payload({"run_id": run_id, "controller": rt["controller"].snapshot()})
+
+
+@mcp.tool(description="Execute exactly one planned step when Watch Mode is paused or stepping.")
+async def run_step(run_id: str, session_token: str = "") -> dict[str, Any]:
+    """Grant one atomic single-step permit."""
+    _authorize_v2_tool(run_id, "run_step", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    await asyncio.to_thread(rt["controller"].step, actor="mcp_tool")
+    return _scrub_payload({"run_id": run_id, "controller": rt["controller"].snapshot()})
+
+
+@mcp.tool(description="Stop a running Watch Mode site audit cleanly and release active controls.")
+async def run_stop(run_id: str, reason: str = "", session_token: str = "") -> dict[str, Any]:
+    """Stop execution cleanly and preserve recorded events/evidence."""
+    _authorize_v2_tool(run_id, "run_stop", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    await asyncio.to_thread(rt["controller"].stop, actor="mcp_tool", reason=reason)
+    return _scrub_payload({"run_id": run_id, "controller": rt["controller"].snapshot()})
+
+
+@mcp.tool(description="Set Watch Mode slow-motion factor between 1.0x and 10.0x.")
+async def run_speed(run_id: str, factor: float, session_token: str = "") -> dict[str, Any]:
+    """Adjust step pacing slow-motion multiplier (1.0x to 10.0x)."""
+    _authorize_v2_tool(run_id, "run_speed", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    spd = await asyncio.to_thread(rt["controller"].set_speed, factor, actor="mcp_tool")
+    return _scrub_payload({"run_id": run_id, "speed_factor": spd})
+
+
+@mcp.tool(description="Return planned Watch Mode steps with rationale, estimated time, dependencies, required flags, and optimization suggestions.")
+async def plan_get(run_id: str, session_token: str = "") -> dict[str, Any]:
+    """Inspect current RunPlanManager steps, interventions, and unnecessary-step proposals."""
+    _authorize_v2_tool(run_id, "plan_get", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    pm = rt["plan"]
+    return _scrub_payload({
+        "run_id": run_id,
+        "steps": [s.model_dump() for s in pm.list_steps()],
+        "proposals": pm.suggest_unnecessary_steps(),
+        "interventions": pm.interventions(),
+    })
+
+
+@mcp.tool(description="Skip, remove, restore, reorder, or narrow Watch Mode plan steps; locks required steps and rejects scope widening without re-authorization.")
+async def plan_edit(
+    run_id: str,
+    edits: dict[str, Any] | list[dict[str, Any]],
+    session_token: str = "",
+) -> dict[str, Any]:
+    """Apply one or more user plan edits while enforcing required steps and scope guards."""
+    _authorize_v2_tool(run_id, "plan_edit", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    pm = rt["plan"]
+    edit_list = [edits] if isinstance(edits, dict) else list(edits)
+    results = []
+    for item in edit_list:
+        if not isinstance(item, dict) or not item.get("action"):
+            raise ValueError("Each edit must be a dict containing 'action'")
+        res = await asyncio.to_thread(pm.apply_edit, **item)
+        results.append(res)
+    return _scrub_payload({"run_id": run_id, "results": results, "steps": [s.model_dump() for s in pm.list_steps()]})
+
+
+@mcp.tool(description="Switch Watch Mode interaction mode between 'view_only' and 'co_pilot'.")
+async def run_mode(run_id: str, mode: str, session_token: str = "") -> dict[str, Any]:
+    """Switch interaction mode (view_only / co_pilot); entering co_pilot taints subsequent evidence as user_assisted."""
+    _authorize_v2_tool(run_id, "run_mode", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    new_mode = await asyncio.to_thread(rt["controller"].set_mode, mode, actor="mcp_tool")
+    return _scrub_payload({"run_id": run_id, "interaction_mode": new_mode.value, "user_assisted": rt["controller"].user_assisted})
+
+
+@mcp.tool(description="Append an authenticated user observation or note to the hash-chained Watch Mode event log.")
+async def run_note(run_id: str, text: str, session_token: str = "") -> dict[str, Any]:
+    """Append a user note event cleanly."""
+    _authorize_v2_tool(run_id, "run_note", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    await asyncio.to_thread(rt["controller"].add_note, text, actor="mcp_tool")
+    return _scrub_payload({"run_id": run_id, "recorded": True})
+
+
+@mcp.tool(description="Change Watch Mode cursor window tiling layout ('tile_primary', 'secondary', or 'cascade') and persist preference.")
+async def window_layout(run_id: str, layout: str, session_token: str = "") -> dict[str, Any]:
+    """Reposition visible [mcp_<browser>] cursor windows and save preference."""
+    _authorize_v2_tool(run_id, "window_layout", session_token)
+    res = await _SITE_COORDINATOR.re_tile_windows(run_id, layout)
+    return _scrub_payload(res)
+
+
+@mcp.tool(description="Poll hash-chained Watch Mode events emitted since event sequence number `since`.")
+async def run_events(run_id: str, since: int = 0, session_token: str = "") -> dict[str, Any]:
+    """Return all Watch Mode events with seq > since."""
+    _authorize_v2_tool(run_id, "run_events", session_token)
+    rt = _SITE_COORDINATOR.ensure_watch_runtime(run_id)
+    evs = await asyncio.to_thread(rt["bus"].poll, since_seq=since)
+    return _scrub_payload({"run_id": run_id, "events": [e.model_dump() for e in evs]})
 
 
 def main():

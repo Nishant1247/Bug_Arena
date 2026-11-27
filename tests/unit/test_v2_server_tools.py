@@ -33,9 +33,9 @@ def _serve_fixture_site():
 
 
 @pytest.mark.asyncio
-async def test_all_26_mcp_tools_registered_with_descriptions():
+async def test_all_38_mcp_tools_registered_with_descriptions():
     tools = await mcp.list_tools()
-    assert len(tools) == 26
+    assert len(tools) == 38
     for t in tools:
         assert (t.description or "").strip(), f"Empty description on {t.name}"
 

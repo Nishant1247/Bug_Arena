@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T15:37:44+00:00`
+- **Generated (UTC):** `2026-11-27T15:56:39+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `d4dc59f`
-- **Tracked Files:** `199` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `78bda14`
+- **Tracked Files:** `203` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,11 +17,11 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (168 passed, 6 deselected in 92.55s (0:01:32))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (170 passed, 6 deselected in 131.47s (0:02:11))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
-Total registered tools: **26**
+Total registered tools: **38**
 
 | Tool | Description |
 | :--- | :--- |
@@ -51,6 +51,18 @@ Total registered tools: **26**
 | `claim_retract` | Retract a claim from an audit run; entries are preserved permanently in agents/corrections_log.md and raise self-correction honesty score. |
 | `agent_scoreboard` | Return agent honesty, precision, Brier calibration, self-correction rate, and quarantine status for a run or cumulative scoreboard. |
 | `merge_both_skills` | Quarantine, security-scan, compatibility-test, and merge an external bug-detecting skill while keeping BugArena as immutable primary MCP. |
+| `watch_open` | Start/open the authenticated local Watch Mode live dashboard and return its single-use bootstrap URL. |
+| `run_pause` | Pause a running Watch Mode site audit at the next step boundary. |
+| `run_resume` | Resume a paused Watch Mode site audit into autopilot execution. |
+| `run_step` | Execute exactly one planned step when Watch Mode is paused or stepping. |
+| `run_stop` | Stop a running Watch Mode site audit cleanly and release active controls. |
+| `run_speed` | Set Watch Mode slow-motion factor between 1.0x and 10.0x. |
+| `plan_get` | Return planned Watch Mode steps with rationale, estimated time, dependencies, required flags, and optimization suggestions. |
+| `plan_edit` | Skip, remove, restore, reorder, or narrow Watch Mode plan steps; locks required steps and rejects scope widening without re-authorization. |
+| `run_mode` | Switch Watch Mode interaction mode between 'view_only' and 'co_pilot'. |
+| `run_note` | Append an authenticated user observation or note to the hash-chained Watch Mode event log. |
+| `window_layout` | Change Watch Mode cursor window tiling layout ('tile_primary', 'secondary', or 'cascade') and persist preference. |
+| `run_events` | Poll hash-chained Watch Mode events emitted since event sequence number `since`. |
 
 ## Coverage Matrix
 | Area | Files | Static Read | Dynamic / Tested | Findings |
@@ -74,16 +86,17 @@ Total registered tools: **26**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 69 | YES | YES | - |
+| `tests` | 70 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
-| `watch` | 7 | YES | YES | - |
+| `watch` | 10 | YES | YES | - |
 
 ## Active Audit Findings
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `78bda14 feat(watch): add view-only shield, isolated-world co-pilot detection, and origin lock`
 - `d4dc59f feat(watch): add visible Watch Mode windows, tiling, anti-throttle, and focus checks`
 - `0a56805 feat(watch): add RunEventBus, RunController, RunPlanManager, and Vault locks`
 - `76623e0 docs: add Watch Mode Phase W0 diagnosis, tooling inventory, and W1 plan`
@@ -95,13 +108,23 @@ No open audit findings detected in the current codebase.
 - `e8391a0 fix(hardening): tighten truth scoreboard, inspect lifecycle, sourcemap linking, verifier, and skill merge`
 - `809c356 fix(hardening): enforce v2 session ACLs, AccessPolicy bounds, and CDP/cursor cleanup`
 - `f858b11 chore(phase11): update coverage mapping, gitignore, and v2 tool docs`
-- `f1eabe9 feat(v2): add quarantined merge_both_skills pipeline and wire all 26 MCP tools`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
+M  .agents/skills/bugarena-repair/SKILL.md
+M  PROJECT_REPORT.md
+M  README.md
+M  docs/tools.md
+M  src/bugarena/inspect/site_audit.py
+M  src/bugarena/server.py
+M  src/bugarena/skills_merge/pipeline.py
 M  src/bugarena/watch/__init__.py
-A  src/bugarena/watch/shield.py
-A  tests/unit/test_watch_shield.py
+A  src/bugarena/watch/dashboard/__init__.py
+A  src/bugarena/watch/dashboard/app.py
+A  src/bugarena/watch/dashboard/static_html.py
+M  src/bugarena/watch/plan.py
+M  tests/unit/test_v2_server_tools.py
+A  tests/unit/test_watch_dashboard.py
 ?? bug_report_ecc/
 ```
 

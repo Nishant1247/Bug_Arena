@@ -24,6 +24,11 @@ from bugarena.inspect.collectors import (
 from bugarena.inspect.matrix import InspectCoverageMatrix
 from bugarena.inspect.runner import collect_cross_browser_diff, run_full_site_inspection
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault, TranscriptLogger
+from bugarena.watch.control import InteractionMode, PaceMode, RunController
+from bugarena.watch.dashboard import WatchDashboardServer
+from bugarena.watch.events import RunEventBus
+from bugarena.watch.plan import RunPlanManager
+from bugarena.watch.windows import apply_window_bounds, compute_tile_bounds, save_layout_pref
 
 _EXAGGERATED_ADJECTIVES_RE = re.compile(r"\b(always|all users|every user|catastrophic|100%)\b", re.IGNORECASE)
 _INSPECT_PANEL_NAMES = frozenset({
@@ -64,6 +69,140 @@ class SiteAuditCoordinator:
     def __init__(self, output_root: Path | str = "bugarena_reports"):
         self.sessions = SessionManager(default_output_root=output_root)
         self._runs: dict[str, dict[str, Any]] = {}
+        self._watch: dict[str, dict[str, Any]] = {}
+
+    def ensure_watch_runtime(
+        self,
+        run_id: str,
+        *,
+        panels: str | list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Lazily initialize and return shared Watch Mode runtime (bus, controller, plan, dashboard) for run_id."""
+        if run_id in self._watch:
+            return self._watch[run_id]
+        sess = self.sessions.get_session(run_id)
+        run_dir = Path(sess["run_dir"])
+        answers = sess.get("answers", {})
+        policy: AccessPolicy = sess["policy"]
+        vault = EvidenceVault(run_dir)
+        scoreboard = AgentScoreboard(run_dir)
+        ledger = ClaimLedger(run_dir, vault=vault, scoreboard=scoreboard)
+        transcript = TranscriptLogger(run_dir)
+
+        bus = RunEventBus(run_dir, transcript=transcript, sensitive_patterns=(sess["session_token"],))
+        raw_mode = str(answers.get("interaction_mode", "view_only")).strip().lower()
+        mode = InteractionMode(raw_mode) if raw_mode in ("view_only", "co_pilot") else InteractionMode.VIEW_ONLY
+        raw_pace = str(answers.get("pace", "autopilot")).strip().lower()
+        pace = PaceMode(raw_pace) if raw_pace in ("autopilot", "step_by_step") else PaceMode.AUTOPILOT
+        try:
+            speed = float(answers.get("slow_motion", answers.get("speed_factor", 1.0)))
+        except (TypeError, ValueError):
+            speed = 1.0
+        speed = max(1.0, min(10.0, speed))
+        controller = RunController(event_bus=bus, speed_factor=speed, interaction_mode=mode, pace=pace)
+
+        eff_panels = panels if panels is not None else answers.get("inspect_panels", "all")
+        granted = [b.lower() for b in sess.get("browsers", [])]
+        plan = RunPlanManager(
+            run_dir=run_dir,
+            policy=policy,
+            browsers=granted,
+            panels=eff_panels,
+            event_bus=bus,
+        )
+
+        rt: dict[str, Any] = {
+            "bus": bus,
+            "controller": controller,
+            "plan": plan,
+            "vault": vault,
+            "ledger": ledger,
+            "scoreboard": scoreboard,
+            "transcript": transcript,
+            "latest_frames": {},
+            "current_steps": {},
+        }
+
+        def _cursors_provider() -> list[dict[str, Any]]:
+            cur_sess = self.sessions.get_session(run_id)
+            out = []
+            for cname, cur in cur_sess.get("cursors", {}).items():
+                out.append({
+                    "cursor_name": cname,
+                    "browser_name": cur.browser_name,
+                    "version": cur_sess.get("detected_browsers", {}).get(cur.browser_name, {}).get("version", ""),
+                    "state": controller.state.value if cur.cdp else "closed",
+                    "current_step": rt["current_steps"].get(cname, ""),
+                    "frame_data_url": rt["latest_frames"].get(cname, ""),
+                })
+            return out
+
+        def _layout_cb(layout_name: str) -> None:
+            clean = save_layout_pref(layout_name)
+            cur_sess = self.sessions.get_session(run_id)
+            cur_sess["answers"]["window_layout"] = clean
+
+        dash = WatchDashboardServer(
+            run_id=run_id,
+            run_dir=run_dir,
+            policy=policy,
+            event_bus=bus,
+            controller=controller,
+            plan_manager=plan,
+            vault=vault,
+            ledger=ledger,
+            scoreboard=scoreboard,
+            layout_callback=_layout_cb,
+            cursors_provider=_cursors_provider,
+        )
+        rt["dashboard"] = dash
+        self._watch[run_id] = rt
+        return rt
+
+    async def re_tile_windows(self, run_id: str, layout: str) -> dict[str, Any]:
+        clean = save_layout_pref(layout)
+        rt = self.ensure_watch_runtime(run_id)
+        sess = self.sessions.get_session(run_id)
+        sess["answers"]["window_layout"] = clean
+        cursors = list(sess.get("cursors", {}).values())
+        moved = 0
+        for idx, cur in enumerate(cursors):
+            if cur.cdp is not None and not cur.headless:
+                bounds = compute_tile_bounds(len(cursors), idx, layout=clean)
+                if await apply_window_bounds(cur.cdp, bounds):
+                    moved += 1
+        rt["bus"].emit(
+            "user_intervention",
+            message=f"Window layout -> {clean} (repositioned {moved} cursor windows)",
+            data={"action": "layout", "layout": clean, "repositioned": moved},
+        )
+        return {"run_id": run_id, "layout": clean, "repositioned": moved}
+
+    async def emit_mcp_narration(
+        self,
+        ctx: Any,
+        bus: RunEventBus,
+        *,
+        cursor: str,
+        step_index: int,
+        total_steps: int,
+        panel: str,
+        url: str,
+    ) -> bool:
+        """Emit rate-limited (<=1/s per cursor) Watch progress notification & log message if MCP ctx supports it."""
+        if ctx is None or not bus.should_emit_progress(cursor):
+            return False
+        msg = bus.format_progress_line(cursor, step_index, total_steps, panel, url)
+        sent = False
+        if hasattr(ctx, "report_progress"):
+            with contextlib.suppress(Exception):
+                await ctx.report_progress(step_index, total_steps, msg)
+                sent = True
+        if hasattr(ctx, "info"):
+            with contextlib.suppress(Exception):
+                await ctx.info(msg)
+                sent = True
+        return sent
 
     def run_honesty_audit(self, ledger: ClaimLedger, vault: EvidenceVault) -> list[dict[str, Any]]:
         """Honesty-auditor red team: flag unsupported absolutes/adjectives or STATIC Critical claims."""

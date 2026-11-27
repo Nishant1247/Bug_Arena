@@ -51,6 +51,18 @@ Ensure the `bugarena` MCP server is active in `mcp_config.json`. The server expo
 - `claim_retract`: Logs a first-class claim retraction into `corrections_log.md`.
 - `agent_scoreboard`: Reads honesty, precision, and Brier calibration scores.
 - `merge_both_skills`: Quarantines, security-scans, and merges external skills while keeping BugArena primary.
+- `watch_open`: Opens the authenticated local Watch Mode live dashboard for a run.
+- `run_pause`: Pauses Watch Mode execution at the next step boundary.
+- `run_resume`: Resumes Watch Mode execution into autopilot mode.
+- `run_step`: Executes one planned Watch Mode step cleanly.
+- `run_stop`: Stops Watch Mode execution cleanly.
+- `run_speed`: Sets slow-motion factor (`1.0x`–`10.0x`).
+- `plan_get`: Lists planned Watch Mode steps, rationale, dependencies, and suggestions.
+- `plan_edit`: Edits, skips, reorders, or narrows Watch Mode plan steps safely.
+- `run_mode`: Switches Watch Mode interaction between `view_only` and `co_pilot`.
+- `run_note`: Records a user note into the hash-chained Watch Mode event log.
+- `window_layout`: Sets cursor window tiling layout (`tile_primary`, `secondary`, `cascade`).
+- `run_events`: Polls hash-chained Watch Mode events since a given sequence number.
 
 ---
 

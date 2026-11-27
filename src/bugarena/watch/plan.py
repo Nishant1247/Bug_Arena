@@ -12,8 +12,13 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from bugarena.browser.cursor import AccessPolicy
-from bugarena.inspect.matrix import ALL_PANELS
 from bugarena.watch.events import RunEventBus
+
+
+def _all_panels() -> tuple[str, ...]:
+    from bugarena.inspect.matrix import ALL_PANELS
+
+    return ALL_PANELS
 
 
 class ScopeWideningError(PermissionError):
@@ -110,7 +115,7 @@ class RunPlanManager:
     def _save_pref_skip(self, key: str, reason: str) -> None:
         prefs = self._load_prefs()
         never_list = list(prefs.get("never_run_panels", []))
-        if key not in never_list and key in ALL_PANELS:
+        if key not in never_list and key in _all_panels():
             never_list.append(key)
         prefs["never_run_panels"] = never_list
         prefs.setdefault("layout", "tile_primary")
@@ -125,7 +130,8 @@ class RunPlanManager:
             )
 
     def _build_initial_steps(self, panels: str | list[str]) -> list[PlanStep]:
-        selected = list(ALL_PANELS) if panels == "all" else [p for p in panels if p in ALL_PANELS]
+        all_panels = _all_panels()
+        selected = list(all_panels) if panels == "all" else [p for p in panels if p in all_panels]
         prefs = self._load_prefs()
         never_panels = set(prefs.get("never_run_panels", []))
         steps: list[PlanStep] = []

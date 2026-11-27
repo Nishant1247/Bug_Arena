@@ -49,6 +49,18 @@ BUGARENA_PRIMARY_TOOLS: tuple[str, ...] = (
     "claim_retract",
     "agent_scoreboard",
     "merge_both_skills",
+    "watch_open",
+    "run_pause",
+    "run_resume",
+    "run_step",
+    "run_stop",
+    "run_speed",
+    "plan_get",
+    "plan_edit",
+    "run_mode",
+    "run_note",
+    "window_layout",
+    "run_events",
 )
 
 _DANGEROUS_CALLS = frozenset({
