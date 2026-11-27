@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-26T16:08:18+00:00`
+- **Generated (UTC):** `2026-11-27T15:17:15+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `2c71f64`
-- **Tracked Files:** `187` across `23` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `d617c4a`
+- **Tracked Files:** `189` across `23` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q --tb=short` | **PASS (166 passed in 170.49s (0:02:50))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (160 passed, 6 deselected in 69.15s (0:01:09))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `23 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -60,7 +60,7 @@ Total registered tools: **26**
 | `browser` | 5 | YES | YES | - |
 | `config` | 1 | YES | YES | - |
 | `discovery` | 4 | YES | YES | - |
-| `docs` | 17 | YES | YES | - |
+| `docs` | 19 | YES | YES | - |
 | `evaluation` | 4 | YES | YES | - |
 | `inspect` | 5 | YES | YES | - |
 | `linking` | 2 | YES | YES | - |
@@ -83,6 +83,8 @@ Total registered tools: **26**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
+- `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
 - `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
 - `6b0a52b docs: complete v2 requirements traceability with observed proof`
 - `9ee6cc8 fix(hardening): close fail-open ACLs, SSRF origin check, robots pre-nav, and error surfacing`
@@ -93,12 +95,13 @@ No open audit findings detected in the current codebase.
 - `4066f1c feat(reporting,verify): add v2 REPORT.md/Chromium PDF bundle, finding folders, and stdlib offline verify pack`
 - `897c0be feat(v2): add site analyst roster, SiteAuditCoordinator, VLQ sourcemap linker, and Grok/Gemini cross-vendor analysis`
 - `a4ef4b1 feat(inspect): add 14 DevTools CDP collectors, coverage_matrix.md, and planted-bug fixture site`
-- `c3a81bd feat(browser): add Chromium discovery, RFC 6455 CDP client, isolated [mcp_<browser>] cursors, and access gate`
-- `977b8f2 feat(truth): add EvidenceVault hash chain, ClaimLedger, CitationChecker, Scoreboard, and TranscriptLogger`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M README.md
+M  docs/TOOLING_AVAILABLE.md
+A  docs/WATCH_DIAGNOSIS.md
+A  docs/WATCH_PLAN.md
+?? bug_report_ecc/
 ```
 
 ## How This Report Stays Updated
