@@ -9,6 +9,7 @@ from bugarena.watch.focus import (
     has_display,
 )
 from bugarena.watch.plan import PlanStep, RunPlanManager, ScopeWideningError, StepState
+from bugarena.watch.shield import PageShield, install_page_shield
 from bugarena.watch.windows import (
     ANTI_THROTTLE_FLAGS,
     apply_window_bounds,
@@ -24,6 +25,7 @@ __all__ = [
     "ControlState",
     "InteractionMode",
     "PaceMode",
+    "PageShield",
     "PlanStep",
     "RunController",
     "RunEvent",
@@ -39,6 +41,7 @@ __all__ = [
     "get_monitors",
     "has_display",
     "inject_watch_chrome",
+    "install_page_shield",
     "is_window_minimized",
     "remove_watch_chrome",
 ]
