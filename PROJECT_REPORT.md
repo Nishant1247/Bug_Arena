@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T15:24:32+00:00`
+- **Generated (UTC):** `2026-11-27T15:31:36+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `76623e0`
-- **Tracked Files:** `194` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `0a56805`
+- **Tracked Files:** `197` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (163 passed, 6 deselected in 63.58s (0:01:03))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (166 passed, 6 deselected in 79.60s (0:01:19))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -74,16 +74,17 @@ Total registered tools: **26**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 67 | YES | YES | - |
+| `tests` | 68 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
-| `watch` | 4 | YES | YES | - |
+| `watch` | 6 | YES | YES | - |
 
 ## Active Audit Findings
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `0a56805 feat(watch): add RunEventBus, RunController, RunPlanManager, and Vault locks`
 - `76623e0 docs: add Watch Mode Phase W0 diagnosis, tooling inventory, and W1 plan`
 - `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
 - `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
@@ -95,18 +96,16 @@ No open audit findings detected in the current codebase.
 - `f858b11 chore(phase11): update coverage mapping, gitignore, and v2 tool docs`
 - `f1eabe9 feat(v2): add quarantined merge_both_skills pipeline and wire all 26 MCP tools`
 - `4066f1c feat(reporting,verify): add v2 REPORT.md/Chromium PDF bundle, finding folders, and stdlib offline verify pack`
-- `897c0be feat(v2): add site analyst roster, SiteAuditCoordinator, VLQ sourcemap linker, and Grok/Gemini cross-vendor analysis`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M  src/bugarena/audit/coverage.py
-M  src/bugarena/truth/transcript.py
-M  src/bugarena/truth/vault.py
-A  src/bugarena/watch/__init__.py
-A  src/bugarena/watch/control.py
-A  src/bugarena/watch/events.py
-A  src/bugarena/watch/plan.py
-A  tests/unit/test_watch_core.py
+M  pyproject.toml
+M  src/bugarena/browser/cdp.py
+M  src/bugarena/browser/cursor.py
+M  src/bugarena/watch/__init__.py
+A  src/bugarena/watch/focus.py
+A  src/bugarena/watch/windows.py
+A  tests/unit/test_watch_windows.py
 ?? bug_report_ecc/
 ```
 

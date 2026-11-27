@@ -153,6 +153,7 @@ class AccessPolicy(BaseModel):
         target_url: str | None = None,
         *,
         robots_disallow: Sequence[str] | None = None,
+        blocked_ports: Sequence[int] | None = None,
     ) -> None:
         if target_url:
             p = urlparse(target_url)
@@ -161,7 +162,12 @@ class AccessPolicy(BaseModel):
             a_host = (allowed.hostname or "").lower()
             scheme_ok = p.scheme in ("http", "https") and p.scheme == allowed.scheme
             cred_ok = not p.username and not p.password
-            port_ok = p.port == allowed.port
+            def_ports = {"http": 80, "https": 443}
+            p_port = p.port if p.port is not None else def_ports.get(p.scheme)
+            a_port = allowed.port if allowed.port is not None else def_ports.get(allowed.scheme)
+            port_ok = p_port == a_port
+            if blocked_ports and p.port in set(blocked_ports):
+                raise AuthorizationError(f"Target port {p.port} is reserved/blocked for Watch Dashboard.")
             exact_host = p_host == a_host
             sub_host = self.allow_subdomains and bool(a_host) and p_host.endswith(f".{a_host}")
             if not (scheme_ok and cred_ok and port_ok and (exact_host or sub_host)):
@@ -281,36 +287,40 @@ class BrowserCursor:
         browser_name: str,
         executable: str,
         headless: bool = True,
+        watch_mode: str | None = None,
+        window_bounds: dict[str, int] | None = None,
         dedicated_profile: Path | None = None,
         timeout_seconds: float = 12.0,
     ) -> BrowserCursor:
         """Launch Chromium on 127.0.0.1 ephemeral port with isolated temp --user-data-dir."""
+        from bugarena.watch.windows import (
+            apply_window_bounds,
+            build_launch_args,
+            inject_watch_chrome,
+            validate_browser_name,
+            visible_startupinfo,
+        )
+
+        clean_name = validate_browser_name(browser_name)
         if not Path(executable).is_file():
             raise FileNotFoundError(f"Browser executable not found: {executable}")
+
+        effective_headless = (watch_mode == "headless") if watch_mode is not None else headless
 
         if dedicated_profile is not None:
             profile_dir = Path(dedicated_profile).resolve()
             profile_dir.mkdir(parents=True, exist_ok=True)
             cleanup_profile = False
         else:
-            profile_dir = Path(tempfile.mkdtemp(prefix=f"bugarena_{browser_name}_")).resolve()
+            profile_dir = Path(tempfile.mkdtemp(prefix=f"bugarena_{clean_name}_")).resolve()
             cleanup_profile = True
 
-        args = [
-            executable,
-            f"--user-data-dir={profile_dir}",
-            "--remote-debugging-port=0",
-            "--remote-debugging-address=127.0.0.1",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-extensions",
-            "--disable-sync",
-            "--disable-gpu",
-        ]
-        if headless:
-            args.append("--headless=new")
-        args.append("about:blank")
+        cli_flags = build_launch_args(
+            profile_dir=profile_dir,
+            headless=effective_headless,
+            window_bounds=window_bounds,
+        )
+        args = [executable, *cli_flags]
 
         stderr_log = profile_dir / "browser_stderr.log"
         stderr_fh = stderr_log.open("w", encoding="utf-8", errors="replace")
@@ -324,6 +334,10 @@ class BrowserCursor:
         }
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if not effective_headless:
+                si = visible_startupinfo()
+                if si is not None:
+                    kwargs["startupinfo"] = si
         else:
             kwargs["start_new_session"] = True
 
@@ -358,18 +372,28 @@ class BrowserCursor:
 
             cdp = await CDPClient.from_port(port, prefer_page_target=True)
             cursor = cls(
-                browser_name=browser_name,
+                browser_name=clean_name,
                 port=port,
                 profile_dir=profile_dir,
                 pid=proc.pid,
-                headless=headless,
+                headless=effective_headless,
                 cdp=cdp,
                 _proc=proc,
                 _cleanup_profile=cleanup_profile,
             )
             await cdp.send("Page.enable")
             await cdp.send("Runtime.enable")
-            if not headless:
+            if not effective_headless:
+                with contextlib.suppress(Exception):
+                    await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+                if window_bounds:
+                    await apply_window_bounds(cdp, window_bounds)
+                await inject_watch_chrome(
+                    cdp,
+                    cursor_name=cursor.cursor_name,
+                    browser_name=clean_name,
+                    state="READY",
+                )
                 await cursor.inject_visual_badge()
             return cursor
         except BaseException:
@@ -386,14 +410,16 @@ class BrowserCursor:
         """Render non-intrusive [mcp_<browser>] cursor overlay in headed mode only."""
         if self.cdp is None:
             return
+        import json as _json
+
         color = _CURSOR_COLORS.get(self.browser_name.lower(), "#7c3aed")
         js = (
             "(() => { let el = document.getElementById('__bugarena_cursor_badge');"
-            "if (!el) { el = document.createElement('div'); el.id = '__bugarena_cursor_badge';"
+            "if (!el && document.documentElement) { el = document.createElement('div'); el.id = '__bugarena_cursor_badge';"
             "el.style.cssText = 'position:fixed;bottom:10px;right:10px;z-index:2147483647;"
             f"padding:4px 8px;border-radius:6px;background:{color};color:#fff;font:12px monospace;"
             "pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,0.3)';"
-            f"el.textContent = {self.cursor_name!r}; document.documentElement.appendChild(el); }} }})();"
+            f"el.textContent = {_json.dumps(self.cursor_name)}; document.documentElement.appendChild(el); }} }})();"
         )
         with contextlib.suppress(Exception):
             await self.cdp.send("Runtime.evaluate", {"expression": js})
@@ -401,11 +427,9 @@ class BrowserCursor:
     async def remove_visual_badge(self) -> None:
         if self.cdp is None:
             return
-        with contextlib.suppress(Exception):
-            await self.cdp.send(
-                "Runtime.evaluate",
-                {"expression": "document.getElementById('__bugarena_cursor_badge')?.remove();"},
-            )
+        from bugarena.watch.windows import remove_watch_chrome
+
+        await remove_watch_chrome(self.cdp)
 
     async def navigate(
         self,
@@ -413,9 +437,15 @@ class BrowserCursor:
         *,
         policy: AccessPolicy,
         robots_disallow: Sequence[str] | None = None,
+        blocked_ports: Sequence[int] | None = None,
         readiness_timeout: float = 8.0,
     ) -> dict[str, Any]:
-        policy.assert_action_allowed("navigate", target_url=url, robots_disallow=robots_disallow)
+        policy.assert_action_allowed(
+            "navigate",
+            target_url=url,
+            robots_disallow=robots_disallow,
+            blocked_ports=blocked_ports,
+        )
         min_gap = 1.0 / max(policy.max_rps, 0.1)
         elapsed = time.monotonic() - self._last_nav_ts
         if elapsed < min_gap:
@@ -435,11 +465,11 @@ class BrowserCursor:
                 continue
             raise RuntimeError(f"Page.navigate failed for {url}: {err_txt}")
         loaded = False
+        final_href = url
         deadline = time.monotonic() + readiness_timeout
         while time.monotonic() < deadline:
             if len(self.cdp.events.get("Page.loadEventFired", [])) > load_before:
                 loaded = True
-                break
             with contextlib.suppress(Exception):
                 st = await self.cdp.send(
                     "Runtime.evaluate",
@@ -449,18 +479,31 @@ class BrowserCursor:
                     },
                 )
                 val = st.get("result", {}).get("value") or {}
-                if (
-                    isinstance(val, dict)
-                    and val.get("state") == "complete"
-                    and str(val.get("href", "")).startswith(("http://", "https://"))
-                ):
-                    loaded = True
-                    break
+                if isinstance(val, dict) and str(val.get("href", "")).startswith(("http://", "https://")):
+                    final_href = str(val["href"])
+                    if val.get("state") == "complete":
+                        loaded = True
+            if loaded:
+                break
             await asyncio.sleep(0.1)
         if not loaded:
             raise TimeoutError(f"Timed out waiting for page load readiness on {url}")
+        policy.assert_action_allowed(
+            "navigate",
+            target_url=final_href,
+            robots_disallow=robots_disallow,
+            blocked_ports=blocked_ports,
+        )
         await asyncio.sleep(0.15)
         if not self.headless:
+            from bugarena.watch.windows import inject_watch_chrome
+
+            await inject_watch_chrome(
+                self.cdp,
+                cursor_name=self.cursor_name,
+                browser_name=self.browser_name,
+                state="RUNNING",
+            )
             await self.inject_visual_badge()
         return res
 

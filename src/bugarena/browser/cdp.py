@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -44,6 +45,20 @@ class CDPClient:
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self.events: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._event_handlers: dict[str, list[Any]] = defaultdict(list)
+        self._ephemeral_methods: set[str] = set()
+
+    def on_event(self, method: str, handler: Any, *, store: bool = True) -> None:
+        """Register callback for a CDP event method; store=False skips self.events buffering."""
+        self._event_handlers[method].append(handler)
+        if not store:
+            self._ephemeral_methods.add(method)
+
+    def clear_event_handlers(self, method: str | None = None) -> None:
+        if method is None:
+            self._event_handlers.clear()
+        else:
+            self._event_handlers.pop(method, None)
 
     @classmethod
     async def from_port(cls, port: int, *, prefer_page_target: bool = True) -> CDPClient:
@@ -193,7 +208,15 @@ class CDPClient:
                         else:
                             fut.set_result(msg.get("result", {}))
                 elif "method" in msg:
-                    self.events[msg["method"]].append(msg.get("params", {}))
+                    m_name = msg["method"]
+                    m_params = msg.get("params", {})
+                    if m_name not in self._ephemeral_methods:
+                        self.events[m_name].append(m_params)
+                    for cb in list(self._event_handlers.get(m_name, ())):
+                        with contextlib.suppress(Exception):
+                            res = cb(m_params)
+                            if asyncio.iscoroutine(res):
+                                asyncio.create_task(res)
         except asyncio.CancelledError:
             raise
         except (asyncio.IncompleteReadError, OSError, ValueError, CDPError):

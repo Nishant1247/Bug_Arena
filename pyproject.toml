@@ -31,6 +31,7 @@ pythonpath = ["src"]
 markers = [
     "slow: Slow integration or full-repo audit tests",
     "browser: Tests requiring a live Chromium-based browser via CDP",
+    "watch: Live visible-window Watch Mode tests requiring an interactive display",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning"

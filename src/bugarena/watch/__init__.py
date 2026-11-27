@@ -2,9 +2,25 @@
 
 from bugarena.watch.control import ControlState, InteractionMode, PaceMode, RunController
 from bugarena.watch.events import RunEvent, RunEventBus
+from bugarena.watch.focus import (
+    enumerate_pid_windows,
+    get_foreground_hwnd,
+    get_monitors,
+    has_display,
+)
 from bugarena.watch.plan import PlanStep, RunPlanManager, ScopeWideningError, StepState
+from bugarena.watch.windows import (
+    ANTI_THROTTLE_FLAGS,
+    apply_window_bounds,
+    build_launch_args,
+    compute_tile_bounds,
+    inject_watch_chrome,
+    is_window_minimized,
+    remove_watch_chrome,
+)
 
 __all__ = [
+    "ANTI_THROTTLE_FLAGS",
     "ControlState",
     "InteractionMode",
     "PaceMode",
@@ -15,4 +31,14 @@ __all__ = [
     "RunPlanManager",
     "ScopeWideningError",
     "StepState",
+    "apply_window_bounds",
+    "build_launch_args",
+    "compute_tile_bounds",
+    "enumerate_pid_windows",
+    "get_foreground_hwnd",
+    "get_monitors",
+    "has_display",
+    "inject_watch_chrome",
+    "is_window_minimized",
+    "remove_watch_chrome",
 ]
