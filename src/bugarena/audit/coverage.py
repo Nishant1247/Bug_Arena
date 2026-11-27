@@ -64,6 +64,7 @@ AREA_PREFIX_RULES: tuple[tuple[str, str], ...] = (
     ("src/bugarena/reporting/", "reporting"),
     ("src/bugarena/agents/", "agents"),
     ("src/bugarena/audit/", "audit"),
+    ("src/bugarena/watch/", "watch"),
     ("src/bugarena/server.py", "server"),
     ("src/bugarena/config.py", "config"),
     ("src/bugarena/__init__.py", "packaging"),

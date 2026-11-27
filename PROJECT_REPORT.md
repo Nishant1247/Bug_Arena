@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T15:17:15+00:00`
+- **Generated (UTC):** `2026-11-27T15:24:32+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `d617c4a`
-- **Tracked Files:** `189` across `23` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `76623e0`
+- **Tracked Files:** `194` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,8 +17,8 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (160 passed, 6 deselected in 69.15s (0:01:09))** | `Isolated unit + regression suites` |
-| `LoopOperator` Read-Only Audit | **PASS** | `23 areas, 0 open confirmed` |
+| `pytest -q -m "not slow and not browser"` | **PASS (163 passed, 6 deselected in 63.58s (0:01:03))** | `Isolated unit + regression suites` |
+| `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
 Total registered tools: **26**
@@ -74,15 +74,17 @@ Total registered tools: **26**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 66 | YES | YES | - |
+| `tests` | 67 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
+| `watch` | 4 | YES | YES | - |
 
 ## Active Audit Findings
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `76623e0 docs: add Watch Mode Phase W0 diagnosis, tooling inventory, and W1 plan`
 - `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
 - `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
 - `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
@@ -94,13 +96,17 @@ No open audit findings detected in the current codebase.
 - `f1eabe9 feat(v2): add quarantined merge_both_skills pipeline and wire all 26 MCP tools`
 - `4066f1c feat(reporting,verify): add v2 REPORT.md/Chromium PDF bundle, finding folders, and stdlib offline verify pack`
 - `897c0be feat(v2): add site analyst roster, SiteAuditCoordinator, VLQ sourcemap linker, and Grok/Gemini cross-vendor analysis`
-- `a4ef4b1 feat(inspect): add 14 DevTools CDP collectors, coverage_matrix.md, and planted-bug fixture site`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M  docs/TOOLING_AVAILABLE.md
-A  docs/WATCH_DIAGNOSIS.md
-A  docs/WATCH_PLAN.md
+M  src/bugarena/audit/coverage.py
+M  src/bugarena/truth/transcript.py
+M  src/bugarena/truth/vault.py
+A  src/bugarena/watch/__init__.py
+A  src/bugarena/watch/control.py
+A  src/bugarena/watch/events.py
+A  src/bugarena/watch/plan.py
+A  tests/unit/test_watch_core.py
 ?? bug_report_ecc/
 ```
 

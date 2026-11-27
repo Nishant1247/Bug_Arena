@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ class TranscriptLogger:
     def __init__(self, run_dir: Path | str):
         self.run_dir = Path(run_dir).resolve()
         self.transcript_path = self.run_dir / "transcripts" / "transcript.jsonl"
+        self._lock = threading.Lock()
         self.transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     def log(
@@ -56,6 +58,6 @@ class TranscriptLogger:
             "result_bytes": len(raw_bytes),
             "status": status,
         }
-        with self.transcript_path.open("a", encoding="utf-8") as fh:
+        with self._lock, self.transcript_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
         return record

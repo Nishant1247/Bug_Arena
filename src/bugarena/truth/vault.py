@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,7 @@ class EvidenceVault:
         self.raw_dir = self.evidence_dir / "raw"
         self.manifest_path = self.evidence_dir / "manifest.jsonl"
         self.redactions_path = self.evidence_dir / "redactions.json"
+        self._lock = threading.Lock()
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         if not self.redactions_path.exists():
             self.redactions_path.write_text("[]", encoding="utf-8")
@@ -121,45 +123,46 @@ class EvidenceVault:
         base_dir: Path | str | None = None,
     ) -> EvidenceEntry:
         """Scrub text artifacts if non-binary, write under evidence/raw/, and append manifest entry."""
-        existing = self.entries()
-        next_num = len(existing) + 1
-        ev_id = f"EV-{next_num:04d}"
-        safe_ext = ext if ext.startswith(".") else f".{ext}"
-        rel_path = f"evidence/raw/{ev_id}{safe_ext}"
-        target = validate_safe_path(self.run_dir, rel_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            existing = self.entries()
+            next_num = len(existing) + 1
+            ev_id = f"EV-{next_num:04d}"
+            safe_ext = ext if ext.startswith(".") else f".{ext}"
+            rel_path = f"evidence/raw/{ev_id}{safe_ext}"
+            target = validate_safe_path(self.run_dir, rel_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
 
-        if is_binary or safe_ext.lower() in (".png", ".jpg", ".jpeg", ".webp", ".pdf"):
-            raw_bytes = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-        else:
-            raw_text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
-            scrubbed_text, redactions = scrub_evidence_text(raw_text, base_dir=base_dir)
-            if redactions:
-                self._append_redactions(ev_id, redactions)
-            raw_bytes = scrubbed_text.encode("utf-8")
+            if is_binary or safe_ext.lower() in (".png", ".jpg", ".jpeg", ".webp", ".pdf"):
+                raw_bytes = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+            else:
+                raw_text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+                scrubbed_text, redactions = scrub_evidence_text(raw_text, base_dir=base_dir)
+                if redactions:
+                    self._append_redactions(ev_id, redactions)
+                raw_bytes = scrubbed_text.encode("utf-8")
 
-        target.write_bytes(raw_bytes)
-        file_sha = hashlib.sha256(raw_bytes).hexdigest()
-        prev_hash = existing[-1].entry_hash if existing else "GENESIS"
-        ts = datetime.now(UTC).isoformat(timespec="seconds")
+            target.write_bytes(raw_bytes)
+            file_sha = hashlib.sha256(raw_bytes).hexdigest()
+            prev_hash = existing[-1].entry_hash if existing else "GENESIS"
+            ts = datetime.now(UTC).isoformat(timespec="seconds")
 
-        body: dict[str, Any] = {
-            "evidence_id": ev_id,
-            "sha256": file_sha,
-            "tool_name": tool_name,
-            "args_summary": scrub_evidence_text(args_summary, base_dir=base_dir)[0][:240],
-            "timestamp": ts,
-            "prev_hash": prev_hash,
-            "rel_path": rel_path,
-            "byte_size": len(raw_bytes),
-            "mime_type": mime_type,
-        }
-        entry_hash = _canonical_entry_hash(body)
-        entry = EvidenceEntry(**body, entry_hash=entry_hash)
+            body: dict[str, Any] = {
+                "evidence_id": ev_id,
+                "sha256": file_sha,
+                "tool_name": tool_name,
+                "args_summary": scrub_evidence_text(args_summary, base_dir=base_dir)[0][:240],
+                "timestamp": ts,
+                "prev_hash": prev_hash,
+                "rel_path": rel_path,
+                "byte_size": len(raw_bytes),
+                "mime_type": mime_type,
+            }
+            entry_hash = _canonical_entry_hash(body)
+            entry = EvidenceEntry(**body, entry_hash=entry_hash)
 
-        with self.manifest_path.open("a", encoding="utf-8") as fh:
-            fh.write(entry.model_dump_json() + "\n")
-        return entry
+            with self.manifest_path.open("a", encoding="utf-8") as fh:
+                fh.write(entry.model_dump_json() + "\n")
+            return entry
 
     def _append_redactions(self, evidence_id: str, redactions: list[dict[str, str]]) -> None:
         current = json.loads(self.redactions_path.read_text(encoding="utf-8"))
