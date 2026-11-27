@@ -88,6 +88,8 @@ class Claim(BaseModel):
     fix_guidance: str = ""
     browsers_affected: tuple[str, ...] = ()
     origin: str = "bugarena"
+    user_assisted: bool = False
+    clean_replay_verified: bool = False
 
     @field_validator("id")
     @classmethod
@@ -268,6 +270,7 @@ class ClaimLedger:
         verifier: str,
         verdict: str,
         detail: str = "",
+        clean_replay_verified: bool = False,
     ) -> Claim:
         claim = self._claims.get(claim_id)
         if claim is None:
@@ -277,8 +280,32 @@ class ClaimLedger:
         if verdict not in ("CONFIRMED", "NOT_REPRODUCED", "UNVERIFIED"):
             raise ValueError(f"Invalid verdict: {verdict!r}")
 
+        if claim.user_assisted and verdict == "CONFIRMED" and not (
+            clean_replay_verified or claim.clean_replay_verified
+        ):
+            updated = claim.model_copy(
+                update={"status": ClaimStatus.REJECTED, "verified_by": verifier}
+            )
+            self._claims[claim_id] = updated
+            self.scoreboard.record_outcome(
+                claim.found_by,
+                claim_id=claim_id,
+                confirmed=False,
+                confidence=claim.confidence,
+                retracted=False,
+                detail=detail or "Rejected: user_assisted claim lacks clean view_only replay verification.",
+            )
+            self._save()
+            return updated
+
         new_status = ClaimStatus(verdict)
-        updated = claim.model_copy(update={"status": new_status, "verified_by": verifier})
+        updated = claim.model_copy(
+            update={
+                "status": new_status,
+                "verified_by": verifier,
+                "clean_replay_verified": bool(clean_replay_verified or claim.clean_replay_verified),
+            }
+        )
         self._claims[claim_id] = updated
 
         if verdict in ("CONFIRMED", "NOT_REPRODUCED"):

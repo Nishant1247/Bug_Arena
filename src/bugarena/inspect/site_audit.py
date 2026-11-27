@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +26,13 @@ from bugarena.inspect.collectors import (
 from bugarena.inspect.matrix import InspectCoverageMatrix
 from bugarena.inspect.runner import collect_cross_browser_diff, run_full_site_inspection
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault, TranscriptLogger
+from bugarena.truth.claims import ClaimStatus
 from bugarena.watch.control import InteractionMode, PaceMode, RunController
 from bugarena.watch.dashboard import WatchDashboardServer
 from bugarena.watch.events import RunEventBus
 from bugarena.watch.plan import RunPlanManager
+from bugarena.watch.screencast import ScreencastRecorder, build_offline_replay, is_blank_frame
+from bugarena.watch.shield import install_page_shield
 from bugarena.watch.windows import apply_window_bounds, compute_tile_bounds, save_layout_pref
 
 _EXAGGERATED_ADJECTIVES_RE = re.compile(r"\b(always|all users|every user|catastrophic|100%)\b", re.IGNORECASE)
@@ -204,9 +209,26 @@ class SiteAuditCoordinator:
                 sent = True
         return sent
 
-    def run_honesty_audit(self, ledger: ClaimLedger, vault: EvidenceVault) -> list[dict[str, Any]]:
-        """Honesty-auditor red team: flag unsupported absolutes/adjectives or STATIC Critical claims."""
+    def run_honesty_audit(
+        self,
+        ledger: ClaimLedger,
+        vault: EvidenceVault,
+        *,
+        matrix: InspectCoverageMatrix | None = None,
+    ) -> list[dict[str, Any]]:
+        """Honesty-auditor red team: flag exaggerated adjectives, STATIC Critical, user-skipped or unverified/blank claims."""
         flagged: list[dict[str, Any]] = []
+        skipped_panels: set[str] = set()
+        if matrix is not None:
+            for p in matrix.summary().get("panels", []):
+                if p.get("skipped_by_user"):
+                    skipped_panels.add(str(p.get("panel")))
+                    if p.get("covered"):
+                        flagged.append({
+                            "claim_id": f"PANEL:{p.get('panel')}",
+                            "issues": ["Panel marked skipped_by_user cannot also be covered=True."],
+                        })
+
         for claim in ledger.claims:
             issues: list[str] = []
             if _EXAGGERATED_ADJECTIVES_RE.search(claim.statement):
@@ -215,17 +237,33 @@ class SiteAuditCoordinator:
                 issues.append("STATIC finding proposed Critical severity.")
             if not vault.get(claim.evidence_refs[0]):
                 issues.append("Primary evidence_ref missing in vault.")
+            if claim.user_assisted and claim.status == ClaimStatus.CONFIRMED and not claim.clean_replay_verified:
+                issues.append("user_assisted claim marked CONFIRMED without clean view_only replay.")
+            if claim.where_found.get("panel") in skipped_panels:
+                issues.append(f"Claim cites panel '{claim.where_found.get('panel')}' skipped by user.")
             if issues:
                 flagged.append({"claim_id": claim.id, "issues": issues})
+
+        for ent in vault.entries():
+            if ent.tool_name.startswith("cdp.captureScreenshot") and ent.rel_path.lower().endswith(".png"):
+                fpath = vault.run_dir / ent.rel_path
+                if not fpath.is_file():
+                    flagged.append({"claim_id": f"EVIDENCE:{ent.evidence_id}", "issues": ["Screenshot missing on disk."]})
+                else:
+                    raw = fpath.read_bytes()
+                    if len(raw) >= 64 and is_blank_frame(raw):
+                        flagged.append({"claim_id": f"EVIDENCE:{ent.evidence_id}", "issues": ["Blank/minimized PNG screenshot recorded."]})
         return flagged
 
     async def start_and_run_round(
         self,
         run_id: str,
         *,
-        headless: bool = True,
+        headless: bool | None = None,
         panels: str | list[str] = "all",
         target_url: str | None = None,
+        watch_mode: str | None = None,
+        ctx: Any | None = None,
     ) -> dict[str, Any]:
         """Launch isolated [mcp_<browser>] cursors for confirmed session, inspect in parallel, verify claims."""
         sess = self.sessions.get_session(run_id)
@@ -245,6 +283,17 @@ class SiteAuditCoordinator:
                 "No browser access granted; permit at least one browser via IDE prompt or session_confirm(answers={'browsers': [...]})."
             )
         answers = sess.get("answers", {})
+        watch_prefs = dict(sess.get("watch_prefs") or {})
+        if watch_mode is not None:
+            eff_watch_mode = watch_mode
+        elif headless is True:
+            eff_watch_mode = "headless"
+        elif headless is False:
+            eff_watch_mode = "visible"
+        else:
+            eff_watch_mode = str(watch_prefs.get("watch_mode") or answers.get("watch_mode") or "visible")
+        is_headless = eff_watch_mode == "headless"
+
         overrides = {
             k.removesuffix("_path").lower(): str(v)
             for k, v in answers.items()
@@ -262,21 +311,86 @@ class SiteAuditCoordinator:
         if not requested:
             raise RuntimeError(f"No granted installed browsers available. Skipped: {skipped_browsers}")
 
+        rt = self.ensure_watch_runtime(run_id, panels=panels)
+        dash: WatchDashboardServer = rt["dashboard"]
+        dash_info = dash.start()
+        blocked_ports = (dash.port,) if dash.port else ()
+        if (
+            not is_headless
+            and watch_prefs.get("open_dashboard", True)
+            and not rt.get("dashboard_opened")
+            and os.environ.get("BUGARENA_NO_BROWSER_OPEN") != "1"
+        ):
+            with contextlib.suppress(Exception):
+                webbrowser.open(dash_info["bootstrap_url"])
+            rt["dashboard_opened"] = True
+
+        layout_name = str(answers.get("window_layout") or watch_prefs.get("window_layout") or "tile_primary")
+        tile_bounds = [
+            compute_tile_bounds(len(requested), idx, layout=layout_name)
+            for idx in range(len(requested))
+        ]
+        record_replay = bool(watch_prefs.get("record_replay", answers.get("record_replay", True)))
+
         cursors: dict[str, BrowserCursor] = {}
+        shields: dict[str, Any] = {}
+        recorders: list[ScreencastRecorder] = []
+        replay_info: dict[str, Any] = {}
         try:
-            for bname in requested:
+            for idx, bname in enumerate(requested):
                 cur = await BrowserCursor.launch(
                     browser_name=bname,
                     executable=by_name[bname].executable,
-                    headless=headless,
+                    headless=is_headless,
+                    watch_mode=eff_watch_mode,
+                    window_bounds=tile_bounds[idx] if idx < len(tile_bounds) else None,
                 )
                 cursors[bname] = cur
                 self.sessions.register_cursor(run_id, cur)
+                if cur.cdp is not None and not is_headless:
+                    shield = await install_page_shield(
+                        cdp=cur.cdp,
+                        cursor_name=cur.cursor_name,
+                        policy=policy,
+                        controller=rt["controller"],
+                        event_bus=rt["bus"],
+                        blocked_ports=blocked_ports,
+                        initial_url=effective_url,
+                    )
+                    shields[bname] = shield
+                    if record_replay:
+                        def _make_step_fn(cname: str) -> Any:
+                            return lambda: rt["current_steps"].get(cname, "")
+
+                        def _make_suspend_fn(s_obj: Any, cname: str) -> Any:
+                            def _check() -> tuple[bool, str]:
+                                if rt["controller"].interaction_mode == InteractionMode.CO_PILOT:
+                                    u = s_obj.last_allowed_url
+                                    if any(tok in u.lower() for tok in ("login", "auth", "password")):
+                                        return True, "co_pilot auth URL"
+                                return False, ""
+                            return _check
+
+                        rec = ScreencastRecorder(
+                            cursor_name=cur.cursor_name,
+                            browser=bname,
+                            cdp=cur.cdp,
+                            run_dir=run_dir,
+                            event_bus=rt["bus"],
+                            latest_frames=rt["latest_frames"],
+                            current_step_fn=_make_step_fn(cur.cursor_name),
+                            should_suspend_fn=_make_suspend_fn(shield, cur.cursor_name),
+                        )
+                        await rec.start()
+                        recorders.append(rec)
 
             sem = asyncio.Semaphore(3)
 
             async def _run_browser(bname: str, cur: BrowserCursor) -> tuple[str, dict[str, Any]]:
                 async with sem:
+                    async def _narrate(msg: str) -> None:
+                        await self.emit_mcp_narration(ctx, run_id, cur.cursor_name, msg)
+
                     res = await run_full_site_inspection(
                         cursor=cur,
                         url=effective_url,
@@ -285,6 +399,13 @@ class SiteAuditCoordinator:
                         transcript=transcript,
                         panels=panels,
                         write_matrix=False,
+                        controller=rt["controller"],
+                        plan=rt["plan"],
+                        event_bus=rt["bus"],
+                        shield=shields.get(bname),
+                        require_non_blank=False,
+                        narration_fn=_narrate if ctx is not None else None,
+                        current_steps=rt["current_steps"],
                     )
                     return bname, res
 
@@ -294,6 +415,16 @@ class SiteAuditCoordinator:
             for t in tasks:
                 bname, bres = t.result()
                 per_browser[bname] = bres
+
+            for rec in recorders:
+                await rec.stop()
+            if record_replay or not is_headless:
+                replay_info = build_offline_replay(
+                    run_dir,
+                    event_bus=rt["bus"],
+                    vault=vault,
+                    recorders=recorders,
+                )
 
             raw_findings: list[dict[str, Any]] = []
             for res in per_browser.values():
@@ -312,10 +443,12 @@ class SiteAuditCoordinator:
                         continue
                     cur = merged_cov.setdefault(
                         pname,
-                        {"covered": False, "reasons": [], "evidence_ids": [], "findings_count": 0},
+                        {"covered": False, "skipped_by_user": False, "reasons": [], "evidence_ids": [], "findings_count": 0},
                     )
                     if p_item["covered"]:
                         cur["covered"] = True
+                    if p_item.get("skipped_by_user"):
+                        cur["skipped_by_user"] = True
                     if p_item["reason"]:
                         cur["reasons"].append(p_item["reason"])
                     for eid in p_item["evidence_ids"]:
@@ -324,12 +457,14 @@ class SiteAuditCoordinator:
                     cur["findings_count"] += int(p_item["findings_count"])
 
             for pname, cur in merged_cov.items():
+                is_skipped = bool(cur["skipped_by_user"] and not cur["covered"])
                 matrix.mark_panel(
                     pname,
                     covered=cur["covered"],
                     reason=" | ".join(dict.fromkeys(cur["reasons"])),
                     evidence_ids=tuple(cur["evidence_ids"]),
                     findings_count=cur["findings_count"],
+                    skipped_by_user=is_skipped,
                 )
             if len(per_browser) >= 2:
                 matrix.mark_panel(
@@ -377,6 +512,7 @@ class SiteAuditCoordinator:
                     how_it_occurs=item.get("detail", ""),
                     fix_guidance=item.get("fix_guidance", ""),
                     browsers_affected=tuple(item.get("browsers_affected", ())),
+                    user_assisted=bool(rt["controller"].user_assisted),
                 )
                 sub = ledger.submit_claim(
                     claim,
@@ -393,12 +529,12 @@ class SiteAuditCoordinator:
                 )
                 if sub["accepted"]:
                     flagged_now = any(
-                        h["claim_id"] == cid for h in self.run_honesty_audit(ledger, vault)
+                        h["claim_id"] == cid for h in self.run_honesty_audit(ledger, vault, matrix=matrix)
                     )
-                    verdict = "UNVERIFIED" if flagged_now else "CONFIRMED"
+                    verdict = "UNVERIFIED" if (flagged_now or claim.user_assisted) else "CONFIRMED"
                     v_detail = (
-                        "Flagged by honesty audit prior to confirmation."
-                        if flagged_now
+                        "Flagged by honesty audit or user_assisted prior to confirmation."
+                        if (flagged_now or claim.user_assisted)
                         else f"Verified dynamically across {list(per_browser)}"
                     )
                     ledger.record_verification(
@@ -406,6 +542,7 @@ class SiteAuditCoordinator:
                         verifier="verifier",
                         verdict=verdict,
                         detail=v_detail,
+                        clean_replay_verified=False,
                     )
                     transcript.log(
                         agent="verifier",
@@ -415,7 +552,7 @@ class SiteAuditCoordinator:
                         result_bytes=json.dumps({"verdict": verdict, "detail": v_detail}),
                     )
 
-            honesty_flags = self.run_honesty_audit(ledger, vault)
+            honesty_flags = self.run_honesty_audit(ledger, vault, matrix=matrix)
             merged_smaps: dict[str, dict[str, Any]] = {}
             for res in per_browser.values():
                 merged_smaps.update(res.get("source_map_contents", {}))
@@ -425,6 +562,9 @@ class SiteAuditCoordinator:
                 "run_id": run_id,
                 "run_dir": str(run_dir),
                 "round": round_num,
+                "watch_mode": eff_watch_mode,
+                "dashboard_url": dash.base_url,
+                "replay_html": replay_info.get("replay_html", ""),
                 "browsers_used": list(per_browser),
                 "skipped_browsers": skipped_browsers,
                 "source_maps": next(iter(per_browser.values())).get("source_maps", {}),
@@ -437,11 +577,23 @@ class SiteAuditCoordinator:
             self._runs[run_id] = state_rec
             return state_rec
         finally:
+            for rec in recorders:
+                with contextlib.suppress(Exception):
+                    await rec.stop()
             for cur in cursors.values():
                 with contextlib.suppress(Exception):
                     await cur.close()
 
-    async def inspect_panel(self, run_id: str, browser: str, panel: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def inspect_panel(
+        self,
+        run_id: str,
+        browser: str,
+        panel: str,
+        args: dict[str, Any] | None = None,
+        *,
+        headless: bool | None = None,
+        watch_mode: str | None = None,
+    ) -> dict[str, Any]:
         """Targeted on-demand DevTools panel inspection on the granted browser."""
         sess = self.sessions.get_session(run_id)
         p_low = panel.strip().lower()
@@ -477,7 +629,17 @@ class SiteAuditCoordinator:
         meta_res = await collect_robots_and_sitemap(target_url, vault)
         robots_disallow: tuple[str, ...] = tuple(meta_res.get("robots_disallow", ()))
         policy.assert_action_allowed("navigate", target_url=target_url, robots_disallow=robots_disallow)
-        cursor = await BrowserCursor.launch(browser_name=b_low, executable=by_name[b_low].executable, headless=True)
+        eff_wm = (
+            watch_mode
+            if watch_mode is not None
+            else ("headless" if headless is True else str(answers.get("watch_mode", "visible")))
+        )
+        cursor = await BrowserCursor.launch(
+            browser_name=b_low,
+            executable=by_name[b_low].executable,
+            headless=(eff_wm == "headless"),
+            watch_mode=eff_wm,
+        )
         try:
             assert cursor.cdp is not None
             await enable_base_domains(cursor.cdp)

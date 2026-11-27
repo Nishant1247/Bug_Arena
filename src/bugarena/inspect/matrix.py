@@ -32,6 +32,7 @@ class PanelCoverage(BaseModel):
 
     panel: str
     covered: bool = False
+    skipped_by_user: bool = False
     reason: str = "Not run yet"
     evidence_ids: tuple[str, ...] = ()
     findings_count: int = 0
@@ -55,11 +56,19 @@ class InspectCoverageMatrix:
         reason: str = "",
         evidence_ids: tuple[str, ...] = (),
         findings_count: int = 0,
+        skipped_by_user: bool = False,
     ) -> PanelCoverage:
+        eff_covered = False if skipped_by_user else covered
+        default_reason = (
+            "Skipped by user"
+            if skipped_by_user
+            else ("Collected via CDP" if eff_covered else "Not covered")
+        )
         entry = PanelCoverage(
             panel=panel,
-            covered=covered,
-            reason=reason or ("Collected via CDP" if covered else "Not covered"),
+            covered=eff_covered,
+            skipped_by_user=bool(skipped_by_user),
+            reason=reason or default_reason,
             evidence_ids=tuple(evidence_ids),
             findings_count=findings_count,
         )
@@ -69,9 +78,12 @@ class InspectCoverageMatrix:
     def summary(self) -> dict[str, Any]:
         entries = list(self._panels.values())
         covered_cnt = sum(1 for p in entries if p.covered)
+        skipped_list = [p.panel for p in entries if p.skipped_by_user]
         return {
             "total_panels": len(entries),
             "covered_panels": covered_cnt,
+            "skipped_by_user": skipped_list,
+            "skipped_by_user_count": len(skipped_list),
             "coverage_pct": round((covered_cnt / len(entries)) * 100.0, 2) if entries else 0.0,
             "panels": [p.model_dump() for p in entries],
         }
@@ -85,7 +97,7 @@ class InspectCoverageMatrix:
         ]
         for panel_name in ALL_PANELS:
             p = self._panels[panel_name]
-            status = "COVERED" if p.covered else "NOT COVERED"
+            status = "SKIPPED_BY_USER" if p.skipped_by_user else ("COVERED" if p.covered else "NOT COVERED")
             ev = ", ".join(p.evidence_ids) if p.evidence_ids else "-"
             safe_reason = p.reason.replace("|", r"\|")
             lines.append(

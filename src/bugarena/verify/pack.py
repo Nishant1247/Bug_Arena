@@ -152,6 +152,42 @@ def verify_run_folder(run_dir: Path) -> tuple[bool, list[str], list[dict]]:
         if not (run_dir / req_rel).is_file():
             errors.append(f"Missing audit log: {req_rel}")
 
+    # Check Watch Mode event chain when present
+    events_path = run_dir / "events" / "run_events.jsonl"
+    if events_path.is_file():
+        ev_prev = "GENESIS"
+        for idx, ev_line in enumerate(events_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if not ev_line.strip():
+                continue
+            try:
+                ev_obj = json.loads(ev_line)
+            except ValueError as exc:
+                errors.append(f"run_events.jsonl line {idx}: invalid JSON ({exc})")
+                continue
+            if ev_obj.get("prev_hash") != ev_prev:
+                errors.append(f"run_events.jsonl chain break at line {idx}")
+            if _canonical_entry_hash(ev_obj) != ev_obj.get("entry_hash"):
+                errors.append(f"run_events.jsonl entry_hash mismatch at line {idx}")
+            ev_prev = str(ev_obj.get("entry_hash") or ev_prev)
+
+    # Check Watch Mode offline replay frame manifest hashes when present
+    replay_manifest_path = run_dir / "replay" / "frames_manifest.json"
+    if replay_manifest_path.is_file():
+        try:
+            rm_data = json.loads(replay_manifest_path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            errors.append(f"Corrupt replay/frames_manifest.json: {exc}")
+        else:
+            for item in rm_data.get("frames") or []:
+                rp = str(item.get("rel_path") or "")
+                fp = (resolved_run / rp).resolve()
+                if not rp or not fp.is_relative_to(resolved_run) or not fp.is_file():
+                    errors.append(f"Missing replay frame: {rp!r}")
+                    continue
+                actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+                if actual_sha != item.get("sha256"):
+                    errors.append(f"Replay frame SHA-256 mismatch for {rp}: expected {item.get('sha256')}, got {actual_sha}")
+
     return len(errors) == 0, errors, claim_rows
 
 
@@ -209,8 +245,9 @@ def build_verify_pack(run_dir: Path | str) -> dict[str, Any]:
         "BugArena Independent Verification Pack\n"
         "=====================================\n"
         "1. Copy this run folder to a read-only location.\n"
-        "2. Run: python verify/verify.py\n"
-        "3. Paste verify/VERIFY_PROMPT.md into any coding agent with access only to this folder.\n",
+        "2. Run: python verify/verify.py (checks evidence/, events/, and replay/ SHA-256 chains)\n"
+        "3. Open replay/replay.html offline (self-contained) to scrub timeline frames & interventions.\n"
+        "4. Paste verify/VERIFY_PROMPT.md into any coding agent with access only to this folder.\n",
         encoding="utf-8",
     )
     return {

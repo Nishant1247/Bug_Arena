@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T16:12:05+00:00`
+- **Generated (UTC):** `2026-11-27T16:35:27+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `a298aca`
-- **Tracked Files:** `205` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `192c11f`
+- **Tracked Files:** `206` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (172 passed, 6 deselected in 128.73s (0:02:08))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (176 passed, 6 deselected in 153.41s (0:02:33))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -86,7 +86,7 @@ Total registered tools: **38**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 71 | YES | YES | - |
+| `tests` | 72 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `192c11f feat(watch): add bounded screencast recorder and CSP-hardened offline replay`
 - `a298aca feat(watch): add authenticated Starlette dashboard, 12 Watch MCP tools, and narration`
 - `78bda14 feat(watch): add view-only shield, isolated-world co-pilot detection, and origin lock`
 - `d4dc59f feat(watch): add visible Watch Mode windows, tiling, anti-throttle, and focus checks`
@@ -107,13 +108,18 @@ No open audit findings detected in the current codebase.
 - `6b0a52b docs: complete v2 requirements traceability with observed proof`
 - `9ee6cc8 fix(hardening): close fail-open ACLs, SSRF origin check, robots pre-nav, and error surfacing`
 - `e8391a0 fix(hardening): tighten truth scoreboard, inspect lifecycle, sourcemap linking, verifier, and skill merge`
-- `809c356 fix(hardening): enforce v2 session ACLs, AccessPolicy bounds, and CDP/cursor cleanup`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M  src/bugarena/watch/__init__.py
-A  src/bugarena/watch/screencast.py
-A  tests/unit/test_watch_replay.py
+M  src/bugarena/browser/questionnaire.py
+M  src/bugarena/inspect/matrix.py
+M  src/bugarena/inspect/runner.py
+M  src/bugarena/inspect/site_audit.py
+M  src/bugarena/reporting/v2_report.py
+M  src/bugarena/server.py
+M  src/bugarena/truth/claims.py
+M  src/bugarena/verify/pack.py
+A  tests/unit/test_watch_integration.py
 ?? bug_report_ecc/
 ```
 

@@ -37,6 +37,41 @@ QUESTIONNAIRE_ITEMS: tuple[dict[str, Any], ...] = (
     {"id": "tool_filters", "question": "Focus areas, exclusions, tools_allowed / tools_denied (default: all tools enabled)", "required": False, "default": {"tools_allowed": "all", "tools_denied": []}},
 )
 
+WATCH_QUESTIONNAIRE_ITEMS: tuple[dict[str, Any], ...] = (
+    {"id": "watch_mode", "question": "Watch mode: visible (default — headed windows), minimized_ok, or headless", "required": False, "default": "visible"},
+    {"id": "interaction_mode", "question": "Interaction mode: view_only (default) or co_pilot", "required": False, "default": "view_only"},
+    {"id": "open_dashboard", "question": "Open live authenticated Watch Mode dashboard automatically? (yes/no, default yes)", "required": False, "default": True},
+    {"id": "window_layout", "question": "Window layout: tile_primary (default), secondary, or cascade", "required": False, "default": "tile_primary"},
+    {"id": "pace", "question": "Execution pace: autopilot (default) or step_by_step", "required": False, "default": "autopilot"},
+    {"id": "slow_motion", "question": "Slow-motion factor (1.0 to 10.0, default 1.0)", "required": False, "default": 1.0},
+    {"id": "record_replay", "question": "Record bounded offline screencast replay bundle (replay/replay.html)? (yes/no, default yes)", "required": False, "default": True},
+)
+
+
+def _normalize_watch_prefs(answers: dict[str, Any]) -> dict[str, Any]:
+    raw_wm = str(answers.get("watch_mode", "visible")).strip().lower()
+    watch_mode = raw_wm if raw_wm in ("visible", "minimized_ok", "headless") else "visible"
+    raw_im = str(answers.get("interaction_mode", "view_only")).strip().lower()
+    interaction_mode = raw_im if raw_im in ("view_only", "co_pilot") else "view_only"
+    raw_layout = str(answers.get("window_layout", "tile_primary")).strip().lower()
+    window_layout = raw_layout if raw_layout in ("tile_primary", "secondary", "cascade") else "tile_primary"
+    raw_pace = str(answers.get("pace", "autopilot")).strip().lower()
+    pace = raw_pace if raw_pace in ("autopilot", "step_by_step") else "autopilot"
+    try:
+        slow = max(1.0, min(10.0, float(answers.get("slow_motion", 1.0))))
+    except (TypeError, ValueError):
+        slow = 1.0
+    return {
+        "watch_mode": watch_mode,
+        "interaction_mode": interaction_mode,
+        "open_dashboard": bool(answers.get("open_dashboard", True)),
+        "window_layout": window_layout,
+        "pace": pace,
+        "slow_motion": slow,
+        "record_replay": bool(answers.get("record_replay", True)),
+        "review_plan_first": bool(answers.get("review_plan_first", False)),
+    }
+
 
 class SessionManager:
     """Manages session_prepare -> questionnaire -> session_confirm -> active browser cursors."""
@@ -73,6 +108,7 @@ class SessionManager:
             "detected_browsers": browsers,
             "api_keys_present": keys_present,
             "questions": questions,
+            "watch_questions": [dict(q) for q in WATCH_QUESTIONNAIRE_ITEMS],
             "note": "No browser or network probe starts until IDE browser permission / session_confirm(answers) grants explicit access.",
         }
 
@@ -154,6 +190,7 @@ class SessionManager:
         scope_file = run_dir / "scope_and_authorization.md"
         scope_file.write_text("\n".join(scope_lines) + "\n", encoding="utf-8")
 
+        watch_prefs = _normalize_watch_prefs(answers)
         session_rec = {
             "run_id": run_id,
             "run_dir": str(run_dir),
@@ -162,6 +199,8 @@ class SessionManager:
             "browsers": requested_browsers,
             "detected_browsers": {k: v.model_dump() for k, v in detected.items()},
             "answers": dict(answers),
+            "watch_prefs": watch_prefs,
+            "scope_paths": list(answers.get("scope_paths") or ["/"]),
             "active_tools": active_tools,
             "enforce_tool_acl": enforce_acl,
             "cursors": {},
@@ -181,8 +220,61 @@ class SessionManager:
             "max_rps": policy.max_rps,
             "scope_file": str(scope_file),
             "active_tools": active_tools,
+            "watch_prefs": watch_prefs,
             "profile_warning": profile_warning,
             "detected_browsers": session_rec["detected_browsers"],
+        }
+
+    def amend_session(
+        self,
+        run_id: str,
+        *,
+        scope_paths: list[str] | tuple[str, ...] | None = None,
+        allow_subdomains: bool | None = None,
+        max_pages: int | None = None,
+        allow_mutation: bool | None = None,
+        max_rps: float | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Explicitly amend authorized scope/policy after user confirmation (required before scope widening)."""
+        sess = self.get_session(run_id)
+        answers = dict(sess.get("answers", {}))
+        if scope_paths is not None:
+            cleaned = [str(p).strip() for p in scope_paths if str(p).strip()]
+            sess["scope_paths"] = cleaned
+            answers["scope_paths"] = cleaned
+        if allow_subdomains is not None or max_pages is not None:
+            scope = dict(answers.get("scope") or {}) if isinstance(answers.get("scope"), dict) else {}
+            if allow_subdomains is not None:
+                scope["allow_subdomains"] = bool(allow_subdomains)
+            if max_pages is not None:
+                scope["max_pages"] = int(max_pages)
+            answers["scope"] = scope
+        if allow_mutation is not None:
+            answers["access_level"] = "full_access" if allow_mutation else "passive"
+        if max_rps is not None:
+            answers["max_rps"] = float(max_rps)
+
+        new_policy = AccessPolicy.from_answers(answers)
+        sess["answers"] = answers
+        sess["policy"] = new_policy
+        scope_file = Path(sess["scope_file"])
+        if scope_file.is_file():
+            with scope_file.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    f"\n## Amendment ({datetime.now(UTC).isoformat(timespec='seconds')})\n"
+                    f"- **Reason:** {reason or 'Explicit user confirmation'}\n"
+                    f"- **Scope Paths:** `{sess.get('scope_paths', ['/'])}`\n"
+                    f"- **Effective Access Level:** `{new_policy.access_level}` | **allow_subdomains:** `{new_policy.allow_subdomains}`\n"
+                )
+        return {
+            "status": "AMENDED",
+            "run_id": run_id,
+            "scope_paths": list(sess.get("scope_paths", ["/"])),
+            "access_level": new_policy.access_level,
+            "allow_subdomains": new_policy.allow_subdomains,
+            "max_pages": new_policy.max_pages,
+            "max_rps": new_policy.max_rps,
         }
 
     def grant_browsers(

@@ -947,8 +947,9 @@ async def site_audit_start(
     url: str,
     run_id: str,
     session_token: str,
-    headless: bool = True,
+    headless: bool | None = None,
     panels: str | list[str] = "all",
+    watch_mode: str | None = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Begin multi-browser DevTools site audit strictly after session_confirm & IDE browser permission."""
@@ -958,16 +959,24 @@ async def site_audit_start(
         chosen, extra_ovr = await _request_ide_browser_permission(ctx, target_url=url)
         if chosen:
             _SITE_COORDINATOR.sessions.grant_browsers(run_id, chosen, overrides=extra_ovr)
-    res = await _SITE_COORDINATOR.start_and_run_round(run_id, headless=headless, panels=panels, target_url=url)
+    res = await _SITE_COORDINATOR.start_and_run_round(
+        run_id,
+        headless=headless,
+        panels=panels,
+        target_url=url,
+        watch_mode=watch_mode,
+        ctx=ctx,
+    )
     return _scrub_payload(res)
 
 
 @mcp.tool(description="Execute another multi-browser DevTools inspection, verification, and honesty-audit round for an active site_audit run_id.")
 async def site_audit_round(
     run_id: str,
-    headless: bool = True,
+    headless: bool | None = None,
     panels: str | list[str] = "all",
     session_token: str = "",
+    watch_mode: str | None = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Execute one multi-browser site audit round on an existing confirmed session."""
@@ -976,7 +985,13 @@ async def site_audit_round(
         chosen, extra_ovr = await _request_ide_browser_permission(ctx, target_url=sess["policy"].site_url)
         if chosen:
             _SITE_COORDINATOR.sessions.grant_browsers(run_id, chosen, overrides=extra_ovr)
-    res = await _SITE_COORDINATOR.start_and_run_round(run_id, headless=headless, panels=panels)
+    res = await _SITE_COORDINATOR.start_and_run_round(
+        run_id,
+        headless=headless,
+        panels=panels,
+        watch_mode=watch_mode,
+        ctx=ctx,
+    )
     return _scrub_payload(res)
 
 
@@ -1092,6 +1107,7 @@ async def report_build(
         formats=tuple(formats or ["md", "pdf"]),
         analysis_summary=analysis,
         allow_fallback_pdf=True,
+        extra_watch_summary=sess.get("watch_prefs"),
     )
     if analysis is not None:
         res["analysis"] = analysis

@@ -100,6 +100,8 @@ def _render_html_from_report(run_dir: Path, md_text: str, confirmed: list[Claim]
     for ent in vault.entries():
         if ent.evidence_id in seen_ev:
             continue
+        if "replay/" in ent.rel_path or ent.tool_name.startswith("watch.replay"):
+            continue
         if ent.rel_path.lower().endswith((".png", ".jpg", ".jpeg")):
             seen_ev.add(ent.evidence_id)
             img_path = validate_safe_path(run_dir, ent.rel_path)
@@ -183,12 +185,78 @@ def _write_finding_folder(run_dir: Path, claim: Claim, vault: EvidenceVault) -> 
                 shutil.copy2(src, ev_sub / src.name)
 
 
+def _collect_watch_summary(
+    rdir: Path,
+    *,
+    event_bus: Any | None,
+    ledger: ClaimLedger,
+    extra_watch_summary: dict[str, Any] | None,
+) -> dict[str, Any]:
+    raw_events: list[dict[str, Any]] = []
+    if event_bus is not None and hasattr(event_bus, "poll"):
+        raw_events = [ev.model_dump() for ev in event_bus.poll(since_seq=0)]
+    else:
+        ev_file = rdir / "events" / "run_events.jsonl"
+        if ev_file.is_file():
+            for ln in ev_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.strip():
+                    with contextlib.suppress(ValueError):
+                        raw_events.append(json.loads(ln))
+
+    intervention_kinds = {
+        "paused",
+        "resumed",
+        "stepped",
+        "stopped",
+        "speed_changed",
+        "mode_changed",
+        "plan_edited",
+        "user_intervention",
+        "user_note",
+        "layout_changed",
+        "user_action_observed",
+        "window_minimized",
+    }
+    interventions = [
+        {
+            "seq": e.get("seq"),
+            "timestamp": e.get("timestamp", ""),
+            "kind": e.get("kind", ""),
+            "cursor": e.get("cursor", ""),
+            "message": e.get("message", ""),
+        }
+        for e in raw_events
+        if e.get("kind") in intervention_kinds
+    ]
+    replay_manifest = rdir / "replay" / "frames_manifest.json"
+    replay_meta: dict[str, Any] = {}
+    if replay_manifest.is_file():
+        with contextlib.suppress(ValueError, OSError):
+            replay_meta = json.loads(replay_manifest.read_text(encoding="utf-8"))
+
+    summary: dict[str, Any] = {
+        "watch_mode": (extra_watch_summary or {}).get("watch_mode", "visible"),
+        "interaction_mode": (extra_watch_summary or {}).get("interaction_mode", "view_only"),
+        "events_total": len(raw_events),
+        "interventions": interventions,
+        "user_assisted_claims": sum(1 for c in ledger.claims if c.user_assisted),
+        "replay_html": "replay/replay.html" if (rdir / "replay" / "replay.html").is_file() else "",
+        "replay_frames": int(replay_meta.get("total_frames", 0)),
+        "replay_frames_dropped": int(replay_meta.get("frames_dropped", 0)),
+    }
+    if extra_watch_summary:
+        summary.update(extra_watch_summary)
+    return summary
+
+
 def build_v2_report_bundle(
     run_dir: Path | str,
     *,
-    formats: tuple[str, ...] = ("md", "pdf"),
+    formats: tuple[str, ...] | list[str] = ("md", "pdf"),
     analysis_summary: dict[str, Any] | None = None,
     allow_fallback_pdf: bool = True,
+    event_bus: Any | None = None,
+    extra_watch_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build REPORT.md, REPORT.pdf, report.json, findings/F-XXXX/, and unverified_leads.md."""
     rdir = Path(run_dir).resolve()
@@ -289,6 +357,28 @@ def build_v2_report_bundle(
         "## 6. Cross-Browser Differences & Systemic Clusters",
         f"Cross-browser findings confirmed: `{sum(1 for c in confirmed if c.where_found.get('panel') == 'Cross-browser diff')}`",
         "",
+        "## Run Controls & User Interventions",
+    ])
+    watch_summary = _collect_watch_summary(
+        rdir,
+        event_bus=event_bus,
+        ledger=ledger,
+        extra_watch_summary=extra_watch_summary,
+    )
+    lines.extend([
+        f"- **Watch Mode:** `{watch_summary['watch_mode']}` | **Interaction Mode:** `{watch_summary['interaction_mode']}`",
+        f"- **Events Recorded:** `{watch_summary['events_total']}` | **User-Assisted Claims:** `{watch_summary['user_assisted_claims']}`",
+        (
+            f"- **Offline Replay:** `{watch_summary['replay_html'] or 'None recorded'}` "
+            f"(frames: `{watch_summary['replay_frames']}`, dropped: `{watch_summary['replay_frames_dropped']}`)"
+        ),
+    ])
+    for iv in watch_summary["interventions"][:40]:
+        lines.append(f"  - `#{iv['seq']}` [{iv['kind']}] {iv['cursor']} {iv['message']}")
+    if not watch_summary["interventions"]:
+        lines.append("  - No user interventions recorded.")
+    lines.extend([
+        "",
         "## 7. Appendices",
         "### Appendix A — Unverified Leads",
         "\n".join(unv_lines),
@@ -322,6 +412,7 @@ def build_v2_report_bundle(
         "unverified_count": len(unverified),
         "severity_counts": sev_counts,
         "analysis": analysis_summary,
+        "watch_summary": watch_summary,
         "findings": [c.model_dump() for c in confirmed],
     }
     (rdir / "report.json").write_text(json.dumps(report_json, indent=2), encoding="utf-8")
