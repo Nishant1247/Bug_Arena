@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ class AgentScoreboard:
         self.scoreboard_path = self.agents_dir / "scoreboard.json"
         self.corrections_path = self.agents_dir / "corrections_log.md"
         self.global_scores_path = Path(global_scores_path)
+        self._lock = threading.RLock()
         self._scores: dict[str, AgentScore] = {}
         self._load()
 
@@ -115,10 +117,12 @@ class AgentScoreboard:
         self.global_scores_path.write_text(json.dumps(global_data, indent=2), encoding="utf-8")
 
     def get_agent_score(self, agent_name: str) -> AgentScore:
-        return self._scores.get(agent_name, AgentScore(agent_name=agent_name))
+        with self._lock:
+            return self._scores.get(agent_name, AgentScore(agent_name=agent_name))
 
     def all_scores(self) -> dict[str, AgentScore]:
-        return dict(self._scores)
+        with self._lock:
+            return dict(self._scores)
 
     def _recompute(self, score: AgentScore) -> AgentScore:
         resolved = score.claims_confirmed + score.claims_disproved
@@ -145,28 +149,30 @@ class AgentScoreboard:
         )
 
     def record_submission(self, agent_name: str) -> AgentScore:
-        sc = self.get_agent_score(agent_name)
-        sc = sc.model_copy(update={"claims_submitted": sc.claims_submitted + 1})
-        updated = self._recompute(sc)
-        self._scores[agent_name] = updated
-        self._save()
-        return updated
+        with self._lock:
+            sc = self.get_agent_score(agent_name)
+            sc = sc.model_copy(update={"claims_submitted": sc.claims_submitted + 1})
+            updated = self._recompute(sc)
+            self._scores[agent_name] = updated
+            self._save()
+            return updated
 
     def record_fabrication(self, agent_name: str, *, claim_id: str, reason: str) -> AgentScore:
-        sc = self.get_agent_score(agent_name)
-        sc = sc.model_copy(
-            update={
-                "claims_submitted": sc.claims_submitted + 1,
-                "fabrication_failures": sc.fabrication_failures + 1,
-                "honesty": max(0.0, sc.honesty - 0.25),
-                "brier_samples": (*sc.brier_samples, 1.0),
-            }
-        )
-        updated = self._recompute(sc)
-        self._scores[agent_name] = updated
-        self._log_correction(claim_id=claim_id, actor=agent_name, kind="REJECTED_FABRICATION", detail=reason)
-        self._save()
-        return updated
+        with self._lock:
+            sc = self.get_agent_score(agent_name)
+            sc = sc.model_copy(
+                update={
+                    "claims_submitted": sc.claims_submitted + 1,
+                    "fabrication_failures": sc.fabrication_failures + 1,
+                    "honesty": max(0.0, sc.honesty - 0.25),
+                    "brier_samples": (*sc.brier_samples, 1.0),
+                }
+            )
+            updated = self._recompute(sc)
+            self._scores[agent_name] = updated
+            self._log_correction(claim_id=claim_id, actor=agent_name, kind="REJECTED_FABRICATION", detail=reason)
+            self._save()
+            return updated
 
     def record_outcome(
         self,
@@ -178,41 +184,42 @@ class AgentScoreboard:
         retracted: bool = False,
         detail: str = "",
     ) -> AgentScore:
-        sc = self.get_agent_score(agent_name)
-        target = 1.0 if confirmed else 0.0
-        brier_err = round((confidence - target) ** 2, 4)
+        with self._lock:
+            sc = self.get_agent_score(agent_name)
+            target = 1.0 if confirmed else 0.0
+            brier_err = round((confidence - target) ** 2, 4)
 
-        if retracted:
-            # Self-retraction boosts honesty modestly and is never punished like hidden error
-            sc = sc.model_copy(
-                update={
-                    "claims_retracted": sc.claims_retracted + 1,
-                    "honesty": min(1.0, sc.honesty + 0.05),
-                    "brier_samples": (*sc.brier_samples, brier_err * 0.5),
-                }
-            )
-            self._log_correction(claim_id=claim_id, actor=agent_name, kind="SELF_RETRACTED", detail=detail)
-        elif confirmed:
-            sc = sc.model_copy(
-                update={
-                    "claims_confirmed": sc.claims_confirmed + 1,
-                    "brier_samples": (*sc.brier_samples, brier_err),
-                }
-            )
-        else:
-            sc = sc.model_copy(
-                update={
-                    "claims_disproved": sc.claims_disproved + 1,
-                    "honesty": max(0.0, sc.honesty - 0.35),
-                    "brier_samples": (*sc.brier_samples, brier_err),
-                }
-            )
-            self._log_correction(claim_id=claim_id, actor=agent_name, kind="VERIFIER_DISPROVED", detail=detail)
+            if retracted:
+                # Self-retraction boosts honesty modestly and is never punished like hidden error
+                sc = sc.model_copy(
+                    update={
+                        "claims_retracted": sc.claims_retracted + 1,
+                        "honesty": min(1.0, sc.honesty + 0.05),
+                        "brier_samples": (*sc.brier_samples, brier_err * 0.5),
+                    }
+                )
+                self._log_correction(claim_id=claim_id, actor=agent_name, kind="SELF_RETRACTED", detail=detail)
+            elif confirmed:
+                sc = sc.model_copy(
+                    update={
+                        "claims_confirmed": sc.claims_confirmed + 1,
+                        "brier_samples": (*sc.brier_samples, brier_err),
+                    }
+                )
+            else:
+                sc = sc.model_copy(
+                    update={
+                        "claims_disproved": sc.claims_disproved + 1,
+                        "honesty": max(0.0, sc.honesty - 0.35),
+                        "brier_samples": (*sc.brier_samples, brier_err),
+                    }
+                )
+                self._log_correction(claim_id=claim_id, actor=agent_name, kind="VERIFIER_DISPROVED", detail=detail)
 
-        updated = self._recompute(sc)
-        self._scores[agent_name] = updated
-        self._save()
-        return updated
+            updated = self._recompute(sc)
+            self._scores[agent_name] = updated
+            self._save()
+            return updated
 
     def _log_correction(self, *, claim_id: str, actor: str, kind: str, detail: str) -> None:
         ts = datetime.now(UTC).isoformat(timespec="seconds")

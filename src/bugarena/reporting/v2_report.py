@@ -106,7 +106,13 @@ def _render_html_from_report(run_dir: Path, md_text: str, confirmed: list[Claim]
             seen_ev.add(ent.evidence_id)
             img_path = validate_safe_path(run_dir, ent.rel_path)
             if img_path.is_file():
-                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+                raw_img = img_path.read_bytes()
+                if ent.rel_path.lower().endswith(".png") and len(raw_img) >= 256:
+                    from bugarena.watch.screencast import is_blank_frame
+
+                    if is_blank_frame(raw_img):
+                        continue
+                b64 = base64.b64encode(raw_img).decode("ascii")
                 mime = "image/jpeg" if ent.rel_path.lower().endswith((".jpg", ".jpeg")) else "image/png"
                 cids = ", ".join(ref_to_claims.get(ent.evidence_id, [])) or ent.tool_name
                 img_tags.append(
@@ -185,6 +191,26 @@ def _write_finding_folder(run_dir: Path, claim: Claim, vault: EvidenceVault) -> 
                 shutil.copy2(src, ev_sub / src.name)
 
 
+def _parse_coverage_matrix_md(cov_txt: str) -> dict[str, dict[str, Any]]:
+    import re as _re
+
+    out: dict[str, dict[str, Any]] = {}
+    pat = _re.compile(r"^\|\s*`([^`]+)`\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*(\d+)\s*\|$")
+    for ln in cov_txt.splitlines():
+        m = pat.match(ln.strip())
+        if not m:
+            continue
+        panel, status, reason, _ev, cnt = m.groups()
+        out[panel] = {
+            "status": status.strip(),
+            "covered": status.strip() == "COVERED",
+            "skipped_by_user": status.strip() == "SKIPPED_BY_USER",
+            "reason": reason.strip(),
+            "findings_count": int(cnt),
+        }
+    return out
+
+
 def _collect_watch_summary(
     rdir: Path,
     *,
@@ -193,15 +219,18 @@ def _collect_watch_summary(
     extra_watch_summary: dict[str, Any] | None,
 ) -> dict[str, Any]:
     raw_events: list[dict[str, Any]] = []
+    errors: list[str] = []
     if event_bus is not None and hasattr(event_bus, "poll"):
         raw_events = [ev.model_dump() for ev in event_bus.poll(since_seq=0)]
     else:
         ev_file = rdir / "events" / "run_events.jsonl"
         if ev_file.is_file():
-            for ln in ev_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            for idx, ln in enumerate(ev_file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if ln.strip():
-                    with contextlib.suppress(ValueError):
+                    try:
                         raw_events.append(json.loads(ln))
+                    except ValueError as exc:
+                        errors.append(f"run_events.jsonl line {idx}: {exc}")
 
     intervention_kinds = {
         "paused",
@@ -216,6 +245,11 @@ def _collect_watch_summary(
         "layout_changed",
         "user_action_observed",
         "window_minimized",
+        "control",
+        "user_action",
+        "note",
+        "origin_lock_reverted",
+        "screencast_dropped",
     }
     interventions = [
         {
@@ -223,6 +257,7 @@ def _collect_watch_summary(
             "timestamp": e.get("timestamp", ""),
             "kind": e.get("kind", ""),
             "cursor": e.get("cursor", ""),
+            "step_id": e.get("step_id", ""),
             "message": e.get("message", ""),
         }
         for e in raw_events
@@ -231,8 +266,14 @@ def _collect_watch_summary(
     replay_manifest = rdir / "replay" / "frames_manifest.json"
     replay_meta: dict[str, Any] = {}
     if replay_manifest.is_file():
-        with contextlib.suppress(ValueError, OSError):
-            replay_meta = json.loads(replay_manifest.read_text(encoding="utf-8"))
+        try:
+            loaded = json.loads(replay_manifest.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                replay_meta = loaded
+            else:
+                errors.append("replay/frames_manifest.json is not a JSON object")
+        except (ValueError, OSError) as exc:
+            errors.append(f"replay/frames_manifest.json: {exc}")
 
     summary: dict[str, Any] = {
         "watch_mode": (extra_watch_summary or {}).get("watch_mode", "visible"),
@@ -243,6 +284,7 @@ def _collect_watch_summary(
         "replay_html": "replay/replay.html" if (rdir / "replay" / "replay.html").is_file() else "",
         "replay_frames": int(replay_meta.get("total_frames", 0)),
         "replay_frames_dropped": int(replay_meta.get("frames_dropped", 0)),
+        "errors": errors,
     }
     if extra_watch_summary:
         summary.update(extra_watch_summary)
@@ -265,7 +307,13 @@ def build_v2_report_bundle(
     sb = AgentScoreboard(rdir)
     ledger = ClaimLedger(rdir, vault=vault, scoreboard=sb)
 
-    confirmed = [c for c in ledger.claims if c.status == ClaimStatus.CONFIRMED and chain["valid"]]
+    confirmed = [
+        c
+        for c in ledger.claims
+        if c.status == ClaimStatus.CONFIRMED
+        and chain["valid"]
+        and not (c.user_assisted and not c.clean_replay_verified)
+    ]
     unverified = [c for c in ledger.claims if c not in confirmed]
 
     for c in confirmed:
@@ -374,7 +422,10 @@ def build_v2_report_bundle(
         ),
     ])
     for iv in watch_summary["interventions"][:40]:
-        lines.append(f"  - `#{iv['seq']}` [{iv['kind']}] {iv['cursor']} {iv['message']}")
+        step_tag = f" ({iv['step_id']})" if iv.get("step_id") else ""
+        lines.append(f"  - `#{iv['seq']}` [{iv['kind']}] {iv['cursor']}{step_tag} {iv['message']}")
+    if watch_summary.get("errors"):
+        lines.append(f"  - Watch telemetry errors: `{'; '.join(watch_summary['errors'])}`")
     if not watch_summary["interventions"]:
         lines.append("  - No user interventions recorded.")
     lines.extend([
@@ -403,6 +454,7 @@ def build_v2_report_bundle(
     if "md" in formats:
         (rdir / "REPORT.md").write_text(md_text, encoding="utf-8")
 
+    cov_parsed = _parse_coverage_matrix_md(cov_txt)
     report_json = {
         "run_id": rdir.name,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -411,6 +463,7 @@ def build_v2_report_bundle(
         "confirmed_count": len(confirmed),
         "unverified_count": len(unverified),
         "severity_counts": sev_counts,
+        "coverage_matrix": cov_parsed,
         "analysis": analysis_summary,
         "watch_summary": watch_summary,
         "findings": [c.model_dump() for c in confirmed],

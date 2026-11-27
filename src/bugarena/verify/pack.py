@@ -144,6 +144,11 @@ def verify_run_folder(run_dir: Path) -> tuple[bool, list[str], list[dict]]:
             claim_rows.append({"id": cid, "result": "FAIL", "reason": "inflated STATIC Critical"})
             continue
 
+        if c.get("status") == "CONFIRMED" and c.get("user_assisted") and not c.get("clean_replay_verified"):
+            errors.append(f"Claim {cid}: user_assisted CONFIRMED without clean_replay_verified")
+            claim_rows.append({"id": cid, "result": "FAIL", "reason": "unverified user_assisted claim"})
+            continue
+
         status_label = "PASS" if c.get("status") == "CONFIRMED" else "UNVERIFIED"
         claim_rows.append({"id": cid, "result": status_label, "reason": "vault + citation verified"})
 
@@ -178,15 +183,18 @@ def verify_run_folder(run_dir: Path) -> tuple[bool, list[str], list[dict]]:
         except ValueError as exc:
             errors.append(f"Corrupt replay/frames_manifest.json: {exc}")
         else:
-            for item in rm_data.get("frames") or []:
-                rp = str(item.get("rel_path") or "")
-                fp = (resolved_run / rp).resolve()
-                if not rp or not fp.is_relative_to(resolved_run) or not fp.is_file():
-                    errors.append(f"Missing replay frame: {rp!r}")
-                    continue
-                actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
-                if actual_sha != item.get("sha256"):
-                    errors.append(f"Replay frame SHA-256 mismatch for {rp}: expected {item.get('sha256')}, got {actual_sha}")
+            if not isinstance(rm_data, dict):
+                errors.append("replay/frames_manifest.json must be a JSON object")
+            else:
+                for item in rm_data.get("frames") or []:
+                    rp = str(item.get("rel_path") or "")
+                    fp = (resolved_run / rp).resolve()
+                    if not rp or not fp.is_relative_to(resolved_run) or not fp.is_file():
+                        errors.append(f"Missing replay frame: {rp!r}")
+                        continue
+                    actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+                    if actual_sha != item.get("sha256"):
+                        errors.append(f"Replay frame SHA-256 mismatch for {rp}: expected {item.get('sha256')}, got {actual_sha}")
 
     return len(errors) == 0, errors, claim_rows
 

@@ -341,15 +341,16 @@ class BrowserCursor:
         else:
             kwargs["start_new_session"] = True
 
-        try:
-            proc = await asyncio.to_thread(_spawn_browser_proc, args, kwargs)
-        finally:
-            stderr_fh.close()
+        proc: subprocess.Popen[str] | None = None
         port: int | None = None
         cdp: CDPClient | None = None
         deadline = time.monotonic() + timeout_seconds
 
         try:
+            try:
+                proc = await asyncio.to_thread(_spawn_browser_proc, args, kwargs)
+            finally:
+                stderr_fh.close()
             active_port_file = profile_dir / "DevToolsActivePort"
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
@@ -400,7 +401,8 @@ class BrowserCursor:
             if cdp is not None:
                 with contextlib.suppress(Exception):
                     await cdp.close()
-            _kill_proc_tree(proc)
+            if proc is not None:
+                _kill_proc_tree(proc)
             if cleanup_profile:
                 with contextlib.suppress(OSError):
                     _remove_tree(profile_dir)

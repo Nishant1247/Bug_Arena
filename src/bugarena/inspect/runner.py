@@ -92,8 +92,8 @@ async def capture_screenshots(
 ) -> dict[str, Any]:
     """Capture raw PNG screenshot and annotated PNG overlay natively via Chromium CDP."""
     assert cursor.cdp is not None
-    vis_state = "visible"
-    with contextlib.suppress(CDPError):
+    vis_state = "unknown" if require_non_blank else "visible"
+    try:
         vr = await cursor.cdp.send(
             "Runtime.evaluate",
             {"expression": "document.visibilityState", "returnByValue": True},
@@ -101,6 +101,9 @@ async def capture_screenshots(
         raw_v = (vr or {}).get("result", {}).get("value")
         if raw_v:
             vis_state = str(raw_v)
+    except CDPError:
+        if require_non_blank:
+            vis_state = "unavailable"
 
     if shield is not None:
         with contextlib.suppress(Exception):
@@ -141,6 +144,8 @@ async def capture_screenshots(
             with contextlib.suppress(CDPError):
                 await cursor.cdp.send("Runtime.evaluate", {"expression": "document.getElementById('__ba_ann_box')?.remove();"})
         ann_bytes = base64.b64decode(ann_res["data"])
+        if require_non_blank and is_blank_frame(ann_bytes):
+            raise RuntimeError("Blocked annotated screenshot capture on blank frame")
         ann_ev = vault.record_artifact(
             ann_bytes,
             ext=".png",
@@ -217,7 +222,7 @@ async def run_full_site_inspection(
         if is_minimized_fn is not None:
             return bool(is_minimized_fn())
         if controller is not None and not getattr(cursor, "headless", True) and cursor.cdp is not None:
-            is_min, _reason = await is_window_minimized(cursor.cdp)
+            is_min, _reason = await is_window_minimized(cursor.cdp, pid=getattr(cursor, "pid", 0))
             return bool(is_min)
         return False
 
@@ -253,7 +258,7 @@ async def run_full_site_inspection(
                 if not await _minimized_now():
                     break
             else:
-                raise _StopRunSignal()
+                return False, step, "Deferred: window remained minimized/occluded"
 
         if controller is not None:
             step_id = step.id if step is not None else label
@@ -266,21 +271,29 @@ async def run_full_site_inspection(
         if plan is not None and step is not None:
             plan.update_step_state(step.id, StepState.RUNNING)
         if event_bus is not None and event_bus.should_emit_progress(cursor.cursor_name):
+            step_num = min(steps_done, total_planned)
             msg = RunEventBus.format_progress_line(
-                cursor.cursor_name, min(steps_done, total_planned), total_planned, panel or label, url
+                cursor.cursor_name, step_num, total_planned, panel or label, url
             )
             event_bus.emit("progress", cursor=cursor.cursor_name, panel=panel, step_id=step.id if step else "", message=msg)
             if narration_fn is not None:
-                with contextlib.suppress(Exception):
-                    res_n = narration_fn(msg)
+                try:
+                    res_n = narration_fn(step_num, total_planned, panel or label, url)
                     if asyncio.iscoroutine(res_n):
                         await res_n
+                except Exception as exc:  # noqa: BLE001
+                    event_bus.emit(
+                        "narration_error",
+                        cursor=cursor.cursor_name,
+                        panel=panel,
+                        message=f"MCP narration callback failed: {exc}",
+                    )
         return True, step, ""
 
-    def _finish_step(step: PlanStep | None) -> None:
+    def _finish_step(step: PlanStep | None, state: StepState = StepState.DONE, reason: str = "") -> None:
         if plan is not None and step is not None:
             with contextlib.suppress(KeyError):
-                plan.update_step_state(step.id, StepState.DONE)
+                plan.update_step_state(step.id, state, reason=reason)
 
     screenshots: dict[str, Any] = {}
     src_res: dict[str, Any] = {"source_maps": {}, "source_map_contents": {}}
@@ -288,16 +301,43 @@ async def run_full_site_inspection(
     stopped = False
 
     try:
+        ok_nav, nav_step, nav_reason = await _gate_step("navigate", action_kind="navigate", paint_dependent=False)
+        if not ok_nav:
+            if controller is not None and controller.state == ControlState.STOPPED:
+                raise _StopRunSignal()
+            for p_name in selected:
+                if p_name != "Cross-browser diff":
+                    matrix.mark_panel(p_name, covered=False, reason=nav_reason or "Navigation skipped by user", skipped_by_user=True)
+            matrix.mark_panel("Cross-browser diff", covered=False, reason="Single browser run; compare in multi-browser orchestrator")
+            if write_matrix:
+                matrix.write_markdown()
+            return {
+                "browser": cursor.browser_name,
+                "cursor": cursor.cursor_name,
+                "url": url,
+                "stopped": False,
+                "findings": all_findings,
+                "source_maps": {},
+                "source_map_contents": {},
+                "screenshots": {},
+                "lighthouse_scores": {},
+                "coverage": matrix.summary(),
+            }
+
         meta_res = await collect_robots_and_sitemap(url, vault)
         robots_disallow: tuple[str, ...] = tuple(meta_res.get("robots_disallow", ()))
         domain_failures = await enable_base_domains(cursor.cdp)
-        ok_nav, nav_step, _ = await _gate_step("navigate", action_kind="navigate", paint_dependent=False)
-        if not ok_nav and controller is not None and controller.state == ControlState.STOPPED:
-            raise _StopRunSignal()
         await cursor.navigate(url, policy=policy, robots_disallow=robots_disallow)
         await asyncio.sleep(0.25)
 
-        if not await _minimized_now():
+        if await _minimized_now():
+            if event_bus is not None:
+                event_bus.emit(
+                    "window_minimized",
+                    cursor=cursor.cursor_name,
+                    message=f"{cursor.cursor_name} minimized; deferred initial screenshot capture.",
+                )
+        else:
             screenshots = await capture_screenshots(
                 cursor,
                 vault,
@@ -315,8 +355,8 @@ async def run_full_site_inspection(
             result_bytes=json.dumps({"meta": meta_res["evidence_id"], "domain_failures": domain_failures, **screenshots}),
         )
 
-        # Elements
-        run_el, el_step, el_reason = await _gate_step("Elements", panel="Elements")
+        # Elements (paint-dependent for layout bounding rects & alt/contrast checks)
+        run_el, el_step, el_reason = await _gate_step("Elements", panel="Elements", paint_dependent=True)
         elem_data: dict[str, Any] = {}
         if run_el:
             elem_res = await collect_elements(cursor.cdp, vault, url, cursor.browser_name)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import hashlib
 import json
 import os
@@ -47,6 +46,8 @@ class CDPClient:
         self.events: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._event_handlers: dict[str, list[Any]] = defaultdict(list)
         self._ephemeral_methods: set[str] = set()
+        self._handler_tasks: set[asyncio.Task[Any]] = set()
+        self.handler_errors: list[str] = []
 
     def on_event(self, method: str, handler: Any, *, store: bool = True) -> None:
         """Register callback for a CDP event method; store=False skips self.events buffering."""
@@ -213,10 +214,22 @@ class CDPClient:
                     if m_name not in self._ephemeral_methods:
                         self.events[m_name].append(m_params)
                     for cb in list(self._event_handlers.get(m_name, ())):
-                        with contextlib.suppress(Exception):
+                        try:
                             res = cb(m_params)
                             if asyncio.iscoroutine(res):
-                                asyncio.create_task(res)
+                                t = asyncio.create_task(res)
+                                self._handler_tasks.add(t)
+
+                                def _on_done(done_t: asyncio.Task[Any], method_name: str = m_name) -> None:
+                                    self._handler_tasks.discard(done_t)
+                                    if not done_t.cancelled():
+                                        exc = done_t.exception()
+                                        if exc is not None:
+                                            self.handler_errors.append(f"{method_name}: {exc}")
+
+                                t.add_done_callback(_on_done)
+                        except Exception as exc:  # noqa: BLE001
+                            self.handler_errors.append(f"{m_name}: {exc}")
         except asyncio.CancelledError:
             raise
         except (asyncio.IncompleteReadError, OSError, ValueError, CDPError):

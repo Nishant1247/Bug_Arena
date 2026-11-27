@@ -7,8 +7,10 @@ import contextlib
 import hashlib
 import json
 import re
+import struct
 import threading
 import time
+import zlib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +38,44 @@ _UNREDACTED_SECRET_RE = re.compile(
 _SAFE_FRAME_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png)$")
 
 
+def _is_uniform_png(data: bytes) -> bool:
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    pos = 8
+    idat_parts: list[bytes] = []
+    ihdr_body = b""
+    while pos + 8 <= len(data):
+        try:
+            length = struct.unpack(">I", data[pos : pos + 4])[0]
+        except struct.error:
+            return False
+        tag = data[pos + 4 : pos + 8]
+        body_end = pos + 8 + length
+        if body_end + 4 > len(data):
+            return False
+        if tag == b"IHDR":
+            ihdr_body = data[pos + 8 : body_end]
+        elif tag == b"IDAT":
+            idat_parts.append(data[pos + 8 : body_end])
+        elif tag == b"IEND":
+            break
+        pos = body_end + 4
+    if len(ihdr_body) < 8 or not idat_parts:
+        return False
+    w, h = struct.unpack(">II", ihdr_body[:8])
+    if w < 16 or h < 16:
+        return False
+    try:
+        raw_pixels = zlib.decompress(b"".join(idat_parts))
+    except zlib.error:
+        return True
+    if not raw_pixels:
+        return True
+    stride = max(1, len(raw_pixels) // 16384)
+    sample = raw_pixels[::stride]
+    return len(set(sample)) <= 4
+
+
 def is_blank_frame(
     data: bytes,
     known_blank_hashes: set[str] | frozenset[str] = frozenset(),
@@ -45,6 +85,8 @@ def is_blank_frame(
         return True
     digest = hashlib.sha256(data).hexdigest()
     if digest in known_blank_hashes:
+        return True
+    if _is_uniform_png(data):
         return True
     sample = data[24:min(len(data), 4096)]
     if len(set(sample)) <= 4:
@@ -67,7 +109,11 @@ def _strip_query_url(raw_url: str) -> str:
     except ValueError:
         return "[REDACTED_URL]"
     if parts.scheme in ("http", "https"):
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parts.port}" if parts.port is not None else host
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
     return txt.split("?", 1)[0].split("#", 1)[0]
 
 
@@ -142,21 +188,30 @@ class ScreencastRecorder:
 
         self._lock = threading.Lock()
         self._running = False
+        self._handler_registered = False
         self._last_accept_ts = 0.0
         self._total_bytes = 0
         self.frames_dropped = 0
         self.dropped_reasons: dict[str, int] = {}
         self.recorded_frames: list[dict[str, Any]] = []
         self._cap_notified = False
+        safe_browser = re.sub(r"[^a-z0-9_-]", "", self.browser) or "browser"
+        existing_max = 0
+        for p in self.frames_dir.glob(f"{safe_browser}_*.jpg"):
+            m = re.match(rf"^{re.escape(safe_browser)}_(\d+)\.jpg$", p.name)
+            if m:
+                existing_max = max(existing_max, int(m.group(1)))
+        self._seq_offset = existing_max
 
     async def start(self, *, quality: int = 60, max_width: int = 1280, max_height: int = 720) -> None:
         if self._running:
             return
-        self._running = True
-        self.cdp.on_event("Page.screencastFrame", self._on_frame_event, store=False)
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Page.enable")
-        with contextlib.suppress(Exception):
+        if not self._handler_registered:
+            self.cdp.on_event("Page.screencastFrame", self._on_frame_event, store=False)
+            self._handler_registered = True
+        try:
+            with contextlib.suppress(Exception):
+                await self.cdp.send("Page.enable")
             await self.cdp.send(
                 "Page.startScreencast",
                 {
@@ -167,6 +222,17 @@ class ScreencastRecorder:
                     "everyNthFrame": 1,
                 },
             )
+            self._running = True
+        except Exception as exc:
+            self._running = False
+            if self.event_bus is not None:
+                self.event_bus.emit(
+                    "screencast_error",
+                    cursor=self.cursor_name,
+                    message=f"Page.startScreencast failed: {exc}",
+                    data={"browser": self.browser, "error": str(exc)},
+                )
+            raise
 
     async def stop(self) -> None:
         if not self._running:
@@ -193,8 +259,17 @@ class ScreencastRecorder:
     async def _on_frame_event(self, params: dict[str, Any]) -> None:
         session_id = params.get("sessionId")
         if session_id is not None:
-            with contextlib.suppress(Exception):
+            try:
                 await self.cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+            except Exception as exc:  # noqa: BLE001
+                if self.event_bus is not None:
+                    self.event_bus.emit(
+                        "screencast_error",
+                        cursor=self.cursor_name,
+                        message=f"Page.screencastFrameAck failed: {exc}",
+                        data={"browser": self.browser, "error": str(exc)},
+                    )
+                return
         if not self._running:
             return
 
@@ -224,8 +299,8 @@ class ScreencastRecorder:
 
         md = params.get("metadata") or {}
         reg_secrets = (
-            tuple(getattr(self.event_bus, "_sensitive_patterns", ()))
-            if self.event_bus is not None
+            self.event_bus.get_sensitive_patterns()
+            if self.event_bus is not None and hasattr(self.event_bus, "get_sensitive_patterns")
             else ()
         )
         clean_meta, has_leak, leak_reason = sanitize_frame_metadata(
@@ -258,7 +333,7 @@ class ScreencastRecorder:
                 return
 
             self._last_accept_ts = now
-            seq = len(self.recorded_frames) + 1
+            seq = self._seq_offset + len(self.recorded_frames) + 1
             safe_browser = re.sub(r"[^a-z0-9_-]", "", self.browser) or "browser"
             fname = f"{safe_browser}_{seq:04d}.jpg"
             fpath = self.frames_dir / fname
@@ -412,8 +487,10 @@ def build_offline_replay(
         "dropped_reasons": dropped_reasons,
         "frames": frames,
     }
+    manifest_text = json.dumps(manifest, indent=2)
     manifest_path = replay_dir / "frames_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    with manifest_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(manifest_text)
 
     raw_events = (
         [ev.model_dump() for ev in event_bus.poll(since_seq=0)]
@@ -454,7 +531,8 @@ def build_offline_replay(
         "</body></html>"
     )
     replay_html_path = replay_dir / "replay.html"
-    replay_html_path.write_text(replay_html, encoding="utf-8")
+    with replay_html_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(replay_html)
 
     if vault is not None:
         vault.record_artifact(

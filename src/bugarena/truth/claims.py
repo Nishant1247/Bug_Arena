@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -169,26 +170,31 @@ class ClaimLedger:
         self.scoreboard = scoreboard
         self.claims_path = self.run_dir / "verify" / "claims.json"
         self.claims_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._claims: dict[str, Claim] = {}
         self._load()
 
     def _load(self) -> None:
-        if self.claims_path.is_file():
-            raw = json.loads(self.claims_path.read_text(encoding="utf-8"))
-            for item in raw.get("claims", []):
-                c = Claim.model_validate(item)
-                self._claims[c.id] = c
+        with self._lock:
+            if self.claims_path.is_file():
+                raw = json.loads(self.claims_path.read_text(encoding="utf-8"))
+                for item in raw.get("claims", []):
+                    c = Claim.model_validate(item)
+                    self._claims[c.id] = c
 
     def _save(self) -> None:
-        payload = {"claims": [c.model_dump() for c in self._claims.values()]}
-        self.claims_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with self._lock:
+            payload = {"claims": [c.model_dump() for c in self._claims.values()]}
+            self.claims_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     @property
     def claims(self) -> tuple[Claim, ...]:
-        return tuple(self._claims.values())
+        with self._lock:
+            return tuple(self._claims.values())
 
     def get(self, claim_id: str) -> Claim | None:
-        return self._claims.get(claim_id)
+        with self._lock:
+            return self._claims.get(claim_id)
 
     def submit_claim(
         self,
@@ -236,11 +242,15 @@ class ClaimLedger:
                 "where_found": clean_where,
                 "severity": sev,
                 "severity_justification": just,
+                "status": ClaimStatus.PROPOSED,
+                "verified_by": None,
+                "clean_replay_verified": False,
             }
         )
-        self._claims[stored.id] = stored
-        self.scoreboard.record_submission(stored.found_by)
-        self._save()
+        with self._lock:
+            self._claims[stored.id] = stored
+            self.scoreboard.record_submission(stored.found_by)
+            self._save()
         return {"accepted": True, "status": stored.status, "claim": stored}
 
     def retract_claim(self, claim_id: str, *, reason: str, by_agent: str) -> Claim:
@@ -272,50 +282,51 @@ class ClaimLedger:
         detail: str = "",
         clean_replay_verified: bool = False,
     ) -> Claim:
-        claim = self._claims.get(claim_id)
-        if claim is None:
-            raise KeyError(f"Claim '{claim_id}' not found.")
-        if verifier == claim.found_by:
-            raise ValueError(f"Verifier '{verifier}' must differ from finder '{claim.found_by}'.")
-        if verdict not in ("CONFIRMED", "NOT_REPRODUCED", "UNVERIFIED"):
-            raise ValueError(f"Invalid verdict: {verdict!r}")
+        with self._lock:
+            claim = self._claims.get(claim_id)
+            if claim is None:
+                raise KeyError(f"Claim '{claim_id}' not found.")
+            if verifier == claim.found_by:
+                raise ValueError(f"Verifier '{verifier}' must differ from finder '{claim.found_by}'.")
+            if verdict not in ("CONFIRMED", "NOT_REPRODUCED", "UNVERIFIED"):
+                raise ValueError(f"Invalid verdict: {verdict!r}")
 
-        if claim.user_assisted and verdict == "CONFIRMED" and not (
-            clean_replay_verified or claim.clean_replay_verified
-        ):
+            if claim.user_assisted and verdict == "CONFIRMED" and not (
+                clean_replay_verified or claim.clean_replay_verified
+            ):
+                updated = claim.model_copy(
+                    update={"status": ClaimStatus.REJECTED, "verified_by": verifier}
+                )
+                self._claims[claim_id] = updated
+                self.scoreboard.record_outcome(
+                    claim.found_by,
+                    claim_id=claim_id,
+                    confirmed=False,
+                    confidence=claim.confidence,
+                    retracted=False,
+                    detail=detail or "Rejected: user_assisted claim lacks clean view_only replay verification.",
+                )
+                self._save()
+                return updated
+
+            new_status = ClaimStatus(verdict)
             updated = claim.model_copy(
-                update={"status": ClaimStatus.REJECTED, "verified_by": verifier}
+                update={
+                    "status": new_status,
+                    "verified_by": verifier,
+                    "clean_replay_verified": bool(clean_replay_verified or claim.clean_replay_verified),
+                }
             )
             self._claims[claim_id] = updated
-            self.scoreboard.record_outcome(
-                claim.found_by,
-                claim_id=claim_id,
-                confirmed=False,
-                confidence=claim.confidence,
-                retracted=False,
-                detail=detail or "Rejected: user_assisted claim lacks clean view_only replay verification.",
-            )
+
+            if verdict in ("CONFIRMED", "NOT_REPRODUCED"):
+                self.scoreboard.record_outcome(
+                    claim.found_by,
+                    claim_id=claim_id,
+                    confirmed=(verdict == "CONFIRMED"),
+                    confidence=claim.confidence,
+                    retracted=False,
+                    detail=detail,
+                )
             self._save()
             return updated
-
-        new_status = ClaimStatus(verdict)
-        updated = claim.model_copy(
-            update={
-                "status": new_status,
-                "verified_by": verifier,
-                "clean_replay_verified": bool(clean_replay_verified or claim.clean_replay_verified),
-            }
-        )
-        self._claims[claim_id] = updated
-
-        if verdict in ("CONFIRMED", "NOT_REPRODUCED"):
-            self.scoreboard.record_outcome(
-                claim.found_by,
-                claim_id=claim_id,
-                confirmed=(verdict == "CONFIRMED"),
-                confidence=claim.confidence,
-                retracted=False,
-                detail=detail,
-            )
-        self._save()
-        return updated

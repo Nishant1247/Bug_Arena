@@ -85,18 +85,18 @@ class _SecurityMiddleware(BaseHTTPMiddleware):
 
         host_hdr = (request.headers.get("host") or "").strip().lower()
         if host_hdr != expected_host:
-            return JSONResponse({"error": "Invalid Host header"}, status_code=403)
+            return self._apply_headers(JSONResponse({"error": "Invalid Host header"}, status_code=403))
 
         if request.method == "OPTIONS":
-            return JSONResponse({"error": "OPTIONS not permitted"}, status_code=405)
+            return self._apply_headers(JSONResponse({"error": "OPTIONS not permitted"}, status_code=405))
 
         sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
         if sfs == "cross-site":
-            return JSONResponse({"error": "Cross-site requests rejected"}, status_code=403)
+            return self._apply_headers(JSONResponse({"error": "Cross-site requests rejected"}, status_code=403))
 
         # Reject query ?token= / ?watch_token= everywhere
         if "token" in request.query_params or "watch_token" in request.query_params:
-            return JSONResponse({"error": "Query tokens are prohibited"}, status_code=403)
+            return self._apply_headers(JSONResponse({"error": "Query tokens are prohibited"}, status_code=403))
 
         path = request.url.path
         if path == "/auth":
@@ -193,6 +193,8 @@ class WatchDashboardServer:
 
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
+        self._start_error: BaseException | None = None
+        self._serve_done = threading.Event()
         self.app = self._build_app()
 
     @property
@@ -283,6 +285,8 @@ class WatchDashboardServer:
                 try:
                     yield f"data: {json.dumps({'kind': 'hello', 'seq': 0})}\n\n"
                     while True:
+                        if self._server is not None and self._server.should_exit:
+                            break
                         if await request.is_disconnected():
                             break
                         try:
@@ -340,9 +344,9 @@ class WatchDashboardServer:
         async def handle_note(request: Request) -> Response:
             try:
                 body = _NotePayload.model_validate(await request.json())
+                self.controller.add_note(body.text)
             except (ValueError, ValidationError) as exc:
-                return JSONResponse({"error": str(exc)}, status_code=400)
-            self.controller.add_note(body.text)
+                return JSONResponse({"error": f"Invalid note payload: {exc}"}, status_code=400)
             return JSONResponse({"ok": True})
 
         async def handle_layout(request: Request) -> Response:
@@ -387,8 +391,11 @@ class WatchDashboardServer:
             server_header=False,
             access_log=False,
             log_level="warning",
+            timeout_graceful_shutdown=1,
         )
         self._server = uvicorn.Server(cfg)
+        self._start_error = None
+        self._serve_done.clear()
 
         def _serve() -> None:
             loop = asyncio.new_event_loop()
@@ -396,14 +403,23 @@ class WatchDashboardServer:
             try:
                 socks = [self._socket] if self._socket is not None else None
                 loop.run_until_complete(self._server.serve(sockets=socks))  # type: ignore[union-attr]
+            except BaseException as exc:  # noqa: BLE001
+                self._start_error = exc
             finally:
+                self._serve_done.set()
                 loop.close()
 
         self._thread = threading.Thread(target=_serve, daemon=True, name=f"watch-dash-{self.run_id}")
         self._thread.start()
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and not getattr(self._server, "started", False):
+            if self._start_error is not None:
+                raise RuntimeError(f"WatchDashboardServer failed to start: {self._start_error}") from self._start_error
+            if self._serve_done.is_set():
+                raise RuntimeError("WatchDashboardServer exited before reporting started")
             time.sleep(0.02)
+        if not getattr(self._server, "started", False):
+            raise TimeoutError("Timed out waiting for WatchDashboardServer startup")
         return self.base_url
 
     def stop(self) -> None:

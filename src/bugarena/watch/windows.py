@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,14 @@ ANTI_THROTTLE_FLAGS: tuple[str, ...] = (
 )
 
 _LAYOUT_VALUES = frozenset({"tile_primary", "secondary", "cascade"})
+_PREFS_LOCK = threading.Lock()
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def validate_browser_name(browser_name: str) -> str:
@@ -43,14 +52,15 @@ def validate_browser_name(browser_name: str) -> str:
 
 def load_layout_pref(*, prefs_path: Path | str = ".bugarena/user_prefs.json") -> str:
     path = Path(prefs_path)
-    if path.is_file():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            val = str(raw.get("layout", "tile_primary")).strip().lower()
-            if val in _LAYOUT_VALUES:
-                return val
-        except (OSError, ValueError, TypeError):
-            pass
+    with _PREFS_LOCK:
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                val = str(raw.get("layout", "tile_primary")).strip().lower()
+                if val in _LAYOUT_VALUES:
+                    return val
+            except (OSError, ValueError, TypeError):
+                pass
     return "tile_primary"
 
 
@@ -59,15 +69,19 @@ def save_layout_pref(layout: str, *, prefs_path: Path | str = ".bugarena/user_pr
     if clean not in _LAYOUT_VALUES:
         raise ValueError(f"Unsupported layout {layout!r}; expected one of {sorted(_LAYOUT_VALUES)}")
     path = Path(prefs_path)
-    data: dict[str, Any] = {}
-    if path.is_file():
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
+    with _PREFS_LOCK:
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(loaded, dict):
+                    raise TypeError("prefs root must be dict")
                 data = loaded
-    data["layout"] = clean
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            except (OSError, ValueError, TypeError):
+                with contextlib.suppress(OSError):
+                    path.with_suffix(".json.corrupt").write_bytes(path.read_bytes())
+        data["layout"] = clean
+        _atomic_write_json(path, data)
     return clean
 
 
@@ -186,21 +200,36 @@ async def apply_window_bounds(
         return False
 
 
-async def is_window_minimized(cdp: CDPClient, *, target_id: str | None = None) -> tuple[bool, str]:
-    """Check Browser.getWindowForTarget windowState and document.visibilityState cleanly."""
-    win_state = "normal"
-    vis_state = "visible"
-    with contextlib.suppress(Exception):
+async def is_window_minimized(
+    cdp: CDPClient,
+    *,
+    pid: int = 0,
+    target_id: str | None = None,
+) -> tuple[bool, str]:
+    """Check Browser.getWindowForTarget windowState, document.visibilityState, and Win32 PID state."""
+    from bugarena.watch.focus import is_pid_minimized
+
+    if pid > 0 and is_pid_minimized(pid):
+        return True, "minimized"
+    win_state = "unknown"
+    vis_state = "unknown"
+    try:
         params: dict[str, Any] = {"targetId": target_id} if target_id else {}
         win_info = await cdp.send("Browser.getWindowForTarget", params)
         win_state = str((win_info.get("bounds") or {}).get("windowState", "normal")).lower()
-    with contextlib.suppress(Exception):
+    except Exception:  # noqa: BLE001
+        win_state = "unavailable"
+    try:
         ev = await cdp.send(
             "Runtime.evaluate",
             {"expression": "document.visibilityState", "returnByValue": True},
         )
         vis_state = str((ev.get("result") or {}).get("value", "visible")).lower()
-    return (win_state == "minimized"), vis_state
+    except Exception:  # noqa: BLE001
+        vis_state = "unavailable"
+    if win_state == "minimized" or vis_state == "hidden" or (win_state == "unavailable" and vis_state == "unavailable"):
+        return True, (vis_state if vis_state in ("hidden", "unavailable") else win_state)
+    return False, vis_state
 
 
 async def inject_watch_chrome(

@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T16:35:27+00:00`
+- **Generated (UTC):** `2026-11-27T17:18:13+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `192c11f`
-- **Tracked Files:** `206` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `674a093`
+- **Tracked Files:** `208` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (176 passed, 6 deselected in 153.41s (0:02:33))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (181 passed, 6 deselected in 83.24s (0:01:23))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -72,7 +72,7 @@ Total registered tools: **38**
 | `browser` | 5 | YES | YES | - |
 | `config` | 1 | YES | YES | - |
 | `discovery` | 4 | YES | YES | - |
-| `docs` | 19 | YES | YES | - |
+| `docs` | 20 | YES | YES | - |
 | `evaluation` | 4 | YES | YES | - |
 | `inspect` | 5 | YES | YES | - |
 | `linking` | 2 | YES | YES | - |
@@ -86,7 +86,7 @@ Total registered tools: **38**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 72 | YES | YES | - |
+| `tests` | 73 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `674a093 feat(watch): wire truth/safety gating, visible audit defaults, replay & verify pack`
 - `192c11f feat(watch): add bounded screencast recorder and CSP-hardened offline replay`
 - `a298aca feat(watch): add authenticated Starlette dashboard, 12 Watch MCP tools, and narration`
 - `78bda14 feat(watch): add view-only shield, isolated-world co-pilot detection, and origin lock`
@@ -107,19 +108,27 @@ No open audit findings detected in the current codebase.
 - `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
 - `6b0a52b docs: complete v2 requirements traceability with observed proof`
 - `9ee6cc8 fix(hardening): close fail-open ACLs, SSRF origin check, robots pre-nav, and error surfacing`
-- `e8391a0 fix(hardening): tighten truth scoreboard, inspect lifecycle, sourcemap linking, verifier, and skill merge`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M  src/bugarena/browser/questionnaire.py
-M  src/bugarena/inspect/matrix.py
+M  PROJECT_REPORT.md
+M  docs/DEVIATIONS.md
+A  docs/WATCH_TRACE.md
+M  src/bugarena/browser/cdp.py
+M  src/bugarena/browser/cursor.py
 M  src/bugarena/inspect/runner.py
 M  src/bugarena/inspect/site_audit.py
 M  src/bugarena/reporting/v2_report.py
-M  src/bugarena/server.py
 M  src/bugarena/truth/claims.py
+M  src/bugarena/truth/scoreboard.py
 M  src/bugarena/verify/pack.py
-A  tests/unit/test_watch_integration.py
+M  src/bugarena/watch/dashboard/app.py
+M  src/bugarena/watch/events.py
+M  src/bugarena/watch/plan.py
+M  src/bugarena/watch/screencast.py
+M  src/bugarena/watch/shield.py
+M  src/bugarena/watch/windows.py
+A  tests/unit/test_watch_hardening.py
 ?? bug_report_ecc/
 ```
 

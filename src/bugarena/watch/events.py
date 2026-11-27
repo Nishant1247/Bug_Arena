@@ -106,6 +106,10 @@ class RunEventBus:
                 if item and item not in self._sensitive_patterns:
                     self._sensitive_patterns.append(item)
 
+    def get_sensitive_patterns(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._sensitive_patterns)
+
     def _load(self) -> None:
         if not self.events_path.is_file():
             return
@@ -159,17 +163,27 @@ class RunEventBus:
                 result_bytes=ev.model_dump_json(),
             )
 
+        def _safe_put(target_q: asyncio.Queue[RunEvent], item: RunEvent) -> None:
+            try:
+                target_q.put_nowait(item)
+            except asyncio.QueueFull:
+                pass
+
+        prune: list[asyncio.Queue[RunEvent]] = []
         for loop, q in subs:
-            if loop is not None and not loop.is_closed():
+            if loop is not None:
+                if loop.is_closed():
+                    prune.append(q)
+                    continue
                 try:
-                    loop.call_soon_threadsafe(q.put_nowait, ev)
+                    loop.call_soon_threadsafe(_safe_put, q, ev)
                 except RuntimeError:
-                    pass
+                    prune.append(q)
             else:
-                try:
-                    q.put_nowait(ev)
-                except asyncio.QueueFull:
-                    pass
+                _safe_put(q, ev)
+        if prune:
+            with self._lock:
+                self._subscribers = [(lp, sub_q) for lp, sub_q in self._subscribers if sub_q not in prune]
         return ev
 
     def poll(self, *, since_seq: int = 0) -> list[RunEvent]:

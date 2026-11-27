@@ -103,24 +103,36 @@ class RunPlanManager:
         self._steps: list[PlanStep] = self._build_initial_steps(panels)
 
     def _load_prefs(self) -> dict[str, Any]:
-        if self.user_prefs_path.is_file():
-            try:
-                raw = json.loads(self.user_prefs_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    return raw
-            except (OSError, ValueError):
-                pass
+        from bugarena.watch.windows import _PREFS_LOCK
+
+        with _PREFS_LOCK:
+            if self.user_prefs_path.is_file():
+                try:
+                    raw = json.loads(self.user_prefs_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        return raw
+                except (OSError, ValueError):
+                    pass
         return {}
 
     def _save_pref_skip(self, key: str, reason: str) -> None:
-        prefs = self._load_prefs()
-        never_list = list(prefs.get("never_run_panels", []))
-        if key not in never_list and key in _all_panels():
-            never_list.append(key)
-        prefs["never_run_panels"] = never_list
-        prefs.setdefault("layout", "tile_primary")
-        self.user_prefs_path.parent.mkdir(parents=True, exist_ok=True)
-        self.user_prefs_path.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+        from bugarena.watch.windows import _PREFS_LOCK, _atomic_write_json
+
+        with _PREFS_LOCK:
+            prefs: dict[str, Any] = {}
+            if self.user_prefs_path.is_file():
+                try:
+                    loaded = json.loads(self.user_prefs_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        prefs = loaded
+                except (OSError, ValueError):
+                    pass
+            never_list = list(prefs.get("never_run_panels", []))
+            if key not in never_list and key in _all_panels():
+                never_list.append(key)
+            prefs["never_run_panels"] = never_list
+            prefs.setdefault("layout", "tile_primary")
+            _atomic_write_json(self.user_prefs_path, prefs)
         if self._bus is not None:
             self._bus.emit(
                 "user_intervention",
@@ -253,6 +265,16 @@ class RunPlanManager:
                     return s
         raise KeyError(f"Unknown plan step '{step_id}'")
 
+    def is_browser_excluded(self, browser: str) -> bool:
+        with self._lock:
+            return browser.strip().lower() in self._excluded_browsers
+
+    def reset_for_new_round(self) -> None:
+        with self._lock:
+            for idx, s in enumerate(self._steps):
+                if s.state in (StepState.DONE, StepState.FAILED, StepState.DEFERRED, StepState.RUNNING):
+                    self._steps[idx] = s.model_copy(update={"state": StepState.PENDING, "skip_reason": ""})
+
     def interventions(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._interventions)
@@ -375,11 +397,18 @@ class RunPlanManager:
                     raise PermissionError(f"Required step '{step_id}' cannot be reordered out of topological order.")
                 if target_index is None or not (0 <= target_index < len(self._steps)):
                     raise ValueError(f"Invalid target_index {target_index!r}")
+                item = self._steps[idx]
                 auth_idx = next(i for i, s in enumerate(self._steps) if s.action_kind == "auth_gate")
                 scrub_idx = next(i for i, s in enumerate(self._steps) if s.action_kind == "evidence_scrub")
                 if target_index <= auth_idx or target_index >= scrub_idx:
                     raise PermissionError("Cannot reorder step outside authorized collection window.")
-                item = self._steps.pop(idx)
+                if any(
+                    self._steps[i].id in item.depends_on
+                    for i in range(target_index, len(self._steps))
+                    if self._steps[i].id != item.id
+                ):
+                    raise ValueError(f"Cannot reorder '{step_id}' before its dependency parent.")
+                self._steps.pop(idx)
                 self._steps.insert(target_index, item.model_copy(update={"edited_at": now}))
                 rec = {"timestamp": now, "actor": actor, "action": "reorder", "step_ids": [step_id], "target_index": target_index, "reason": reason}
                 self._interventions.append(rec)
@@ -419,10 +448,18 @@ class RunPlanManager:
                 self._interventions.append(rec)
             elif act == "restore":
                 changed_ids = []
+                by_id = {s.id: s for s in self._steps}
                 for idx, s in enumerate(self._steps):
                     if s.id == step_id and s.state == StepState.SKIPPED_BY_USER:
+                        blocked_parent = [
+                            d for d in s.depends_on if d in by_id and by_id[d].state == StepState.SKIPPED_BY_USER
+                        ]
+                        if blocked_parent:
+                            raise ValueError(f"Cannot restore '{step_id}' while dependency {blocked_parent} is skipped.")
                         self._steps[idx] = s.model_copy(update={"state": StepState.PENDING, "skip_reason": "", "edited_at": now})
                         changed_ids.append(s.id)
+                if not changed_ids:
+                    raise KeyError(f"Step '{step_id}' is not skipped or does not exist.")
                 rec = {"timestamp": now, "actor": actor, "action": "restore", "step_ids": changed_ids, "reason": reason}
                 self._interventions.append(rec)
             else:

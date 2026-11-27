@@ -9,3 +9,9 @@
 3. **`XAI_API_KEY` Absent in Host `.env` (Phase 0 / Section 1, 7):**
    - **Observed:** Host `.env` contains `GEMINI_API_KEY` and `GROQ_API_KEY`, not `XAI_API_KEY`.
    - **Adaptation:** xAI Grok client (`https://api.x.ai/v1/chat/completions` via `XAI_API_KEY`, with fallback note) is fully implemented and covered via `httpx.MockTransport` tests; live multi-vendor checks degrade gracefully with a clear `KEY_NOT_FOUND` notice when `XAI_API_KEY` is unset.
+4. **Watch Mode Default vs Low-Level `BrowserCursor.launch(headless=True)` (Watch Mode W1 / Phase W7):**
+   - **Observed:** Existing low-level unit & PDF-generation callers (`_chromium_render_pdf`, low-level unit tests) invoke `BrowserCursor.launch(...)` without `watch_mode` and require headless execution.
+   - **Adaptation:** User-facing site audit and inspection entrypoints (`site_audit_start`, `site_audit_round`, `inspect_panel`, and `SiteAuditCoordinator.start_and_run_round`) default to `watch_mode="visible"` (`headless: bool | None = None`), while `BrowserCursor.launch(..., headless: bool = True, watch_mode: str | None = None)` retains `headless=True` when `watch_mode is None`.
+5. **Pre-Start Watch Questionnaire Key `watch_questions` (Watch Mode Section 3.8 / Phase W7):**
+   - **Observed:** Existing session-gate regression tests assert `len(session_prepare()["questions"]) == 13`.
+   - **Adaptation:** `session_prepare()` retains those 13 items under `"questions"` and returns the 7 Watch Mode configuration questions under `"watch_questions"` (`WATCH_QUESTIONNAIRE_ITEMS`), while `session_confirm()` normalizes and stores all Watch preferences under `watch_prefs`.

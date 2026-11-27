@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import TYPE_CHECKING, Any
@@ -24,18 +25,20 @@ _LISTENER_JS = (
     "const send = (ev) => {"
     "  if (!ev || ev.isTrusted !== true) return;"
     "  let tgt = '';"
+    "  let isPw = false;"
     "  try {"
     "    const el = ev.target;"
     "    if (el && el.tagName) {"
     "      tgt = el.tagName + (el.id ? '#' + el.id : '');"
+    "      isPw = String(el.tagName).toUpperCase() === 'INPUT' && String(el.type || '').toLowerCase() === 'password';"
     "    }"
     "  } catch (_) {}"
-    "  const payload = JSON.stringify({kind: String(ev.type || ''), trusted: true, target: tgt, href: String(location.href || '')});"
+    "  const payload = JSON.stringify({kind: String(ev.type || ''), trusted: true, target: tgt, isPassword: isPw, href: String(location.href || '')});"
     f"  if (typeof window[{json.dumps(_BINDING_NAME)}] === 'function') {{"
     f"    window[{json.dumps(_BINDING_NAME)}](payload);"
     "  }"
     "};"
-    "for (const t of ['pointerdown', 'click', 'keydown', 'input', 'submit']) {"
+    "for (const t of ['pointerdown', 'click', 'keydown', 'input', 'submit', 'focusin', 'focusout']) {"
     "  window.addEventListener(t, send, {capture: true, passive: true});"
     "}"
     "})();"
@@ -64,27 +67,69 @@ class PageShield:
         self.blocked_ports = tuple(blocked_ports)
         self.last_allowed_url = initial_url or policy.site_url
         self._attached = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._isolated_context_id: int | None = None
+        self._overlay_lock = asyncio.Lock()
+        self._mode_lock = asyncio.Lock()
+        self._child_targets: set[str] = set()
+        self._password_focused = False
+        self._mode_cb_registered = False
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    @property
+    def is_password_focused(self) -> bool:
+        return self._password_focused
+
+    def _emit_shield_error(self, msg: str, *, error: str = "") -> None:
+        if self.event_bus is not None:
+            self.event_bus.emit(
+                "shield_error",
+                cursor=self.cursor_name,
+                message=msg,
+                data={"error": error or msg},
+                user_assisted=self.controller.user_assisted,
+            )
+
+    def _on_controller_mode_change(self, mode: InteractionMode) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        def _schedule() -> None:
+            t = asyncio.create_task(self.sync_mode(mode))
+            self._bg_tasks.add(t)
+            t.add_done_callback(self._bg_tasks.discard)
+
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(_schedule)
 
     async def attach(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        if not self._mode_cb_registered:
+            self.controller.add_mode_callback(self._on_controller_mode_change)
+            self._mode_cb_registered = True
+
         if self._attached:
             return
         self._attached = True
 
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Runtime.enable")
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Page.enable")
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Target.setDiscoverTargets", {"discover": True})
+        for cmd, params in (
+            ("Runtime.enable", None),
+            ("Page.enable", None),
+            ("Target.setDiscoverTargets", {"discover": True}),
+        ):
+            try:
+                await self.cdp.send(cmd, params)
+            except Exception as exc:  # noqa: BLE001
+                self._emit_shield_error(f"CDP setup failed on {cmd}", error=str(exc))
 
         try:
             await self.cdp.send(
                 "Runtime.addBinding",
                 {"name": _BINDING_NAME, "executionContextName": _ISOLATED_WORLD_NAME},
             )
-        except Exception:  # noqa: BLE001
-            with contextlib.suppress(Exception):
-                await self.cdp.send("Runtime.addBinding", {"name": _BINDING_NAME})
+        except Exception as exc:  # noqa: BLE001
+            self._emit_shield_error("Isolated binding unavailable; main-world fallback disabled.", error=str(exc))
 
         with contextlib.suppress(Exception):
             await self.cdp.send(
@@ -96,6 +141,7 @@ class PageShield:
         self.cdp.on_event("Runtime.bindingCalled", self._on_binding_called)
         self.cdp.on_event("Page.frameNavigated", self._on_frame_navigated)
         self.cdp.on_event("Target.targetCreated", self._on_target_created)
+        self.cdp.on_event("Target.targetInfoChanged", self._on_target_info_changed)
         await self.sync_mode(self.controller.interaction_mode)
 
     async def _install_in_current_frame(self) -> None:
@@ -108,25 +154,26 @@ class PageShield:
             if cur_url.startswith(("http://", "https://")) and self._is_url_allowed(cur_url):
                 self.last_allowed_url = cur_url
 
-        if frame_id:
-            with contextlib.suppress(Exception):
-                iso = await self.cdp.send(
-                    "Page.createIsolatedWorld",
-                    {
-                        "frameId": frame_id,
-                        "worldName": _ISOLATED_WORLD_NAME,
-                        "grantUniveralAccess": False,
-                    },
+        if not frame_id:
+            return
+        try:
+            iso = await self.cdp.send(
+                "Page.createIsolatedWorld",
+                {
+                    "frameId": frame_id,
+                    "worldName": _ISOLATED_WORLD_NAME,
+                    "grantUniveralAccess": False,
+                },
+            )
+            ctx_id = iso.get("executionContextId")
+            if isinstance(ctx_id, int):
+                self._isolated_context_id = ctx_id
+                await self.cdp.send(
+                    "Runtime.evaluate",
+                    {"expression": _LISTENER_JS, "contextId": ctx_id},
                 )
-                ctx_id = iso.get("executionContextId")
-                if ctx_id:
-                    await self.cdp.send(
-                        "Runtime.evaluate",
-                        {"expression": _LISTENER_JS, "contextId": ctx_id},
-                    )
-                    return
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Runtime.evaluate", {"expression": _LISTENER_JS})
+        except Exception as exc:  # noqa: BLE001
+            self._emit_shield_error("Failed to initialize isolated world listener", error=str(exc))
 
     def _is_url_allowed(self, url: str) -> bool:
         try:
@@ -141,15 +188,20 @@ class PageShield:
 
     async def sync_mode(self, mode: InteractionMode | str) -> None:
         target = InteractionMode(mode)
-        if target == InteractionMode.VIEW_ONLY:
-            with contextlib.suppress(Exception):
-                await self.cdp.send("Input.setIgnoreInputEvents", {"ignore": True})
-            await self._render_overlay()
-        else:
-            with contextlib.suppress(Exception):
-                await self.cdp.send("Input.setIgnoreInputEvents", {"ignore": False})
-            await self._remove_overlay()
-            await self._install_in_current_frame()
+        async with self._mode_lock:
+            if target == InteractionMode.VIEW_ONLY:
+                try:
+                    await self.cdp.send("Input.setIgnoreInputEvents", {"ignore": True})
+                except Exception as exc:  # noqa: BLE001
+                    self._emit_shield_error("Failed to enable view_only input lock", error=str(exc))
+                await self._render_overlay()
+            else:
+                try:
+                    await self.cdp.send("Input.setIgnoreInputEvents", {"ignore": False})
+                except Exception as exc:  # noqa: BLE001
+                    self._emit_shield_error("Failed to release input lock for co_pilot", error=str(exc))
+                await self._remove_overlay()
+                await self._install_in_current_frame()
 
     async def _render_overlay(self) -> None:
         js = (
@@ -163,20 +215,26 @@ class PageShield:
             "pill.textContent = 'View only. Press Pause/Co-pilot on dashboard to take over.';"
             "ov.appendChild(pill); document.documentElement.appendChild(ov); }})();"
         )
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Runtime.evaluate", {"expression": js})
+        async with self._overlay_lock:
+            with contextlib.suppress(Exception):
+                await self.cdp.send("Runtime.evaluate", {"expression": js})
 
     async def _remove_overlay(self) -> None:
-        with contextlib.suppress(Exception):
+        async with self._overlay_lock:
+            with contextlib.suppress(Exception):
+                await self.cdp.send(
+                    "Runtime.evaluate",
+                    {"expression": "document.getElementById('__bugarena_shield_overlay')?.remove();"},
+                )
+
+    async def remove_for_capture(self) -> None:
+        """Temporarily strip shield and chrome overlays for clean DOM/screenshot capture while preserving ignore lock."""
+        async with self._overlay_lock:
             await self.cdp.send(
                 "Runtime.evaluate",
                 {"expression": "document.getElementById('__bugarena_shield_overlay')?.remove();"},
             )
-
-    async def remove_for_capture(self) -> None:
-        """Temporarily strip shield and chrome overlays for clean DOM/screenshot capture while preserving ignore lock."""
-        await self._remove_overlay()
-        await remove_watch_chrome(self.cdp)
+            await remove_watch_chrome(self.cdp)
 
     async def restore_after_capture(self) -> None:
         if self.controller.interaction_mode == InteractionMode.VIEW_ONLY:
@@ -185,7 +243,8 @@ class PageShield:
     async def _on_binding_called(self, params: dict[str, Any]) -> None:
         if params.get("name") != _BINDING_NAME:
             return
-        if self.controller.interaction_mode != InteractionMode.CO_PILOT:
+        ctx_id = params.get("executionContextId")
+        if self._isolated_context_id is not None and ctx_id is not None and ctx_id != self._isolated_context_id:
             return
         try:
             payload = json.loads(str(params.get("payload") or "{}"))
@@ -194,6 +253,17 @@ class PageShield:
         if not isinstance(payload, dict) or payload.get("trusted") is not True:
             return
         kind = str(payload.get("kind") or "interaction")
+        if kind == "focusin" and payload.get("isPassword") is True:
+            self._password_focused = True
+        elif kind == "focusout":
+            self._password_focused = False
+        elif payload.get("isPassword") is True:
+            self._password_focused = True
+
+        if self.controller.interaction_mode != InteractionMode.CO_PILOT:
+            return
+        if kind in ("focusin", "focusout"):
+            return
         tgt = str(payload.get("target") or "")
         self.controller.mark_user_action(
             self.cursor_name,
@@ -203,37 +273,56 @@ class PageShield:
 
     async def _on_frame_navigated(self, params: dict[str, Any]) -> None:
         frame = params.get("frame") or {}
-        if frame.get("parentId"):
-            return
         url = str(frame.get("url") or "")
         if not url or url in ("about:blank",):
             return
+        is_subframe = bool(frame.get("parentId"))
         if self._is_url_allowed(url):
-            self.last_allowed_url = url
-            with contextlib.suppress(Exception):
-                await self._install_in_current_frame()
-            await self.sync_mode(self.controller.interaction_mode)
+            if not is_subframe:
+                self.last_allowed_url = url
+                self._password_focused = False
+                with contextlib.suppress(Exception):
+                    await self._install_in_current_frame()
+                await self.sync_mode(self.controller.interaction_mode)
             return
 
+        try:
+            await self.cdp.send("Page.navigate", {"url": self.last_allowed_url})
+        except Exception as exc:  # noqa: BLE001
+            self._emit_shield_error(f"Origin-lock revert failed for {url}", error=str(exc))
+            return
         if self.event_bus is not None:
             self.event_bus.emit(
                 "origin_lock_reverted",
                 cursor=self.cursor_name,
                 message=f"Blocked/reverted off-origin navigation to {url}",
-                data={"blocked_url": url, "reverted_to": self.last_allowed_url},
+                data={"blocked_url": url, "reverted_to": self.last_allowed_url, "subframe": is_subframe},
                 user_assisted=self.controller.user_assisted,
             )
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Page.navigate", {"url": self.last_allowed_url})
 
-    async def _on_target_created(self, params: dict[str, Any]) -> None:
+    async def _enforce_popup_target(self, params: dict[str, Any], *, is_create: bool) -> None:
         info = params.get("targetInfo") or {}
         if info.get("type") != "page":
             return
-        opener = info.get("openerId")
-        url = str(info.get("url") or "")
         tid = str(info.get("targetId") or "")
-        if opener and tid and (not url or not self._is_url_allowed(url)):
+        if not tid:
+            return
+        opener = info.get("openerId")
+        if is_create and opener:
+            self._child_targets.add(tid)
+        if tid not in self._child_targets and not opener:
+            return
+        url = str(info.get("url") or "")
+        if not url or url == "about:blank" or not self._is_url_allowed(url):
+            if is_create and url == "":
+                # Blank popup on create could immediately navigate; keep tracked for targetInfoChanged
+                return
+            try:
+                await self.cdp.send("Target.closeTarget", {"targetId": tid})
+            except Exception as exc:  # noqa: BLE001
+                self._emit_shield_error(f"Failed to close unauthorized popup {tid}", error=str(exc))
+                return
+            self._child_targets.discard(tid)
             if self.event_bus is not None:
                 self.event_bus.emit(
                     "origin_lock_reverted",
@@ -242,8 +331,12 @@ class PageShield:
                     data={"target_id": tid, "blocked_url": url},
                     user_assisted=self.controller.user_assisted,
                 )
-            with contextlib.suppress(Exception):
-                await self.cdp.send("Target.closeTarget", {"targetId": tid})
+
+    async def _on_target_created(self, params: dict[str, Any]) -> None:
+        await self._enforce_popup_target(params, is_create=True)
+
+    async def _on_target_info_changed(self, params: dict[str, Any]) -> None:
+        await self._enforce_popup_target(params, is_create=False)
 
 
 async def install_page_shield(
