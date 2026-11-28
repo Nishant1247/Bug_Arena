@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-28T11:41:48+00:00`
+- **Generated (UTC):** `2026-11-28T11:45:19+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `c3e61ca`
-- **Tracked Files:** `217` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `8e5d54f`
+- **Tracked Files:** `218` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (192 passed, 6 deselected in 132.12s (0:02:12))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (192 passed, 6 deselected in 134.17s (0:02:14))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -86,7 +86,7 @@ Total registered tools: **38**
 | `server` | 1 | YES | YES | - |
 | `skills_merge` | 2 | YES | YES | - |
 | `synthesizer` | 3 | YES | YES | - |
-| `tests` | 74 | YES | YES | - |
+| `tests` | 75 | YES | YES | - |
 | `tournament` | 3 | YES | YES | - |
 | `truth` | 5 | YES | YES | - |
 | `verify` | 2 | YES | YES | - |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `8e5d54f feat(precision): extend S1-S9 collectors, ledger sync, and strict QA runner`
 - `c3e61ca feat(precision): add S1-S9 roles, SubagentPacket schema, dedupe, verifier & quality gate`
 - `3166dae chore(watch): harden security, truth verification, and traceability`
 - `674a093 feat(watch): wire truth/safety gating, visible audit defaults, replay & verify pack`
@@ -107,25 +108,18 @@ No open audit findings detected in the current codebase.
 - `76623e0 docs: add Watch Mode Phase W0 diagnosis, tooling inventory, and W1 plan`
 - `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
 - `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
-- `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M .agents/skills/bugarena-repair/SKILL.md
- M docs/configuration.md
- M docs/tools.md
-M  src/bugarena/audit/ledger.py
-M  src/bugarena/browser/cursor.py
-M  src/bugarena/inspect/collectors.py
-M  src/bugarena/inspect/precision.py
-M  src/bugarena/inspect/runner.py
- M src/bugarena/inspect/site_audit.py
- M src/bugarena/reporting/v2_report.py
- M src/bugarena/server.py
- M tests/unit/test_inspect_engine.py
-M  tests/unit/test_precision_qa.py
+M  .agents/skills/bugarena-repair/SKILL.md
+M  docs/configuration.md
+M  docs/tools.md
+M  src/bugarena/inspect/site_audit.py
+M  src/bugarena/reporting/v2_report.py
+M  src/bugarena/server.py
+M  tests/unit/test_inspect_engine.py
+A  tests/unit/test_precision_collectors.py
 ?? bug_report_ecc/
-?? tests/unit/test_precision_collectors.py
 ```
 
 ## How This Report Stays Updated

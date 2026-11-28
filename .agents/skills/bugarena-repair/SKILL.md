@@ -1,14 +1,41 @@
 ---
 name: bugarena-repair
 description: >-
-  Autonomous multi-agent bug reproduction and fix tournament workflow using the BugArena MCP server.
-  Use when the user has a software bug, runtime exception, stack trace, or failing test in a codebase
-  and wants to automatically reproduce it, launch competing repair agents (Surgical Minimalist,
-  Defensive Guardian, Deep Architectural Fixer, Contract Enforcer), verify candidate patches against
-  regressions in an isolated ephemeral sandbox, and crown the most accurate fix with a unified git diff.
+  Use BugArena MCP for a precision-qa-auditor read-only website QA run with Chrome evidence,
+  independent verification and impact-ranked reporting, or for a repository bug repair tournament
+  that reproduces a failure, compares patches and checks regressions.
 ---
 
 # BugArena Multi-Agent Bug Repair & Tournament Skill
+
+## Precision QA mode
+
+Use this branch for a public QA audit. For a repository target, use the read-only repository audit tools. A browser audit requires an explicit site URL. Leave browser checks marked **not tested** when only source is available.
+
+1. **Plan.** Call `session_prepare` and `session_confirm` with the user's target, authorized scope, output location and Chrome grant. Set the page budget to the agreed coverage. Start with `site_audit_start(url, run_id, session_token, precision_profile="strict", max_iterations=60)`. The limit may be lowered. Commands such as `/plan`, `/explore`, `/dedupe`, `/verify` and `/learn` name stages within this workflow.
+2. **Explore.** Use `site_audit_round` with the same run ID and token to advance the queue. Inspect the three viewports at 1440×900, 768×1024 and 390×900. Restrict discovery to permitted public routes on the same origin. Record blocked actions, failed loads and missing measurements under coverage. Keep private reasoning out of evidence. Record testable alternatives, observations, calculations with units and a short evidence-based verdict.
+3. **Triage and verify.** A candidate needs steps, expected and observed behavior, a specific user impact, a screenshot and an exact DOM, accessibility, console, network or header record. Combine locations only when the root cause matches. Give the independent verifier the steps, expected behavior, route and viewport. Use fresh observations and a second deterministic method to rule out plausible alternative explanations. Strict requires 3/3 reproductions. A verified 2/3 result belongs in the separate Low priority intermittent section. Standard requires 2/2. Minimal collects leads only.
+4. **Stop and report.** Inspect `site_audit_status` for counts, remaining routes and the stop reason. Continue until the extra pass finds no new candidates, the configured limit is reached or the quality gate blocks publication. At every fifth iteration and at stop, inspect the evidence, unique causes and precision. Below 80%, recheck confirmed items before further discovery. Never erase retractions to improve precision. Call `report_build` on a completed, passing run. List unvisited routes, blocked actions and measurements that did not run, even if the findings table is empty.
+
+### Specialist checks
+
+Request `access_level="passive"` for public QA and grant Chrome explicitly. Optional synchronization uses the operator's `USER_API_BASE_URL` and `USER_API_KEY_ENV` settings on the MCP server. The latter names the environment variable holding the bearer token. Keep the token out of calls, evidence and reports. Synced screenshots contain the visible page pixels. If the API fails after one retry, continue with the local ledger and include **API sync failed** under coverage and limits.
+
+| Specialist | Evidence needed to advance a lead |
+| --- | --- |
+| Keyboard accessibility | Actual Tab and Escape behavior, focused element, overlay semantics, containment and focus return. Count stops leaving the overlay. |
+| Network | Same-origin request, status, content type, observed breakage and recurrence. Count failed and total requests per load. |
+| Console | Exact recurring error and the affected user action. Exclude tracker or browser blocking noise. |
+| DOM and accessibility | Element or accessibility-tree node, accessible name, image alternative, broken anchor, clipping or measured contrast. Compare the correct threshold for text size. |
+| Responsive layout | Viewport, element bounds and horizontal overflow in CSS pixels. Record tap-target dimensions. |
+| Content consistency | Compare like plans, currencies, regions and billing periods. For a price discrepancy record both values, arithmetic, time and region if known. |
+| Interaction | Exercise safe local controls such as disclosure widgets. Record tried / found. Skip actions with uncertain effects and all submissions, sign-ins, purchases and downloads. |
+| Configuration | Inspect observed document headers and cookie attributes passively. Record configuration gaps as Low and require demonstrated impact for a finding. |
+| Performance | Use measured layout-shift entries, long-task durations and observed transferred bytes. Mark unavailable measurements explicitly. |
+
+On the first iteration, record calibration separately from findings. Check the search overlay's focus behavior (C1), observed media failure for `am-new-noise.avif` (C2), the permitted `/cdn-cgi/trace` status (C3), document headers (C4), and the lifetime offer versus FAQ on `/unlimited` (C5). Calibration expectations refer to the original example site. Record non-applicable or untested cases on other targets. Never contact the example CDN outside the approved origin.
+
+Reject transient navigation aborts, tracker failures, harmless lazy loading, static pattern matches, duplicate locations, and generic advice without impact. A retraction should explain the cause and how to recognize it in a future run. Report confirmed findings by priority, exact evidence and locations, followed by steps and fixes, intermittent cases, retractions, metrics, coverage limits and pasteable learned rules. Precision measures reviewed verdicts. It does not measure recall.
 
 This skill guides the agent through an autonomous, verified bug lifecycle. Rather than accepting a single LLM fix proposal that might introduce subtle regressions or excessive code churn, this workflow runs a competitive tournament where multiple candidate patches are objectively tested and scored.
 

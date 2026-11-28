@@ -16,6 +16,7 @@ from bugarena.audit.loop import LoopOperator
 from bugarena.config import load_env_file
 from bugarena.discovery.engine import BugDiscoveryEngine
 from bugarena.evaluation.test_runner import PatchEvaluator
+from bugarena.inspect.precision import PrecisionProfile
 from bugarena.inspect.site_audit import SiteAuditCoordinator
 from bugarena.linking import link_site_and_project_findings
 from bugarena.models.agent import PersonaType
@@ -28,7 +29,7 @@ from bugarena.reporting.markdown_formatter import (
     format_markdown_report,
     save_markdown_report,
 )
-from bugarena.reporting.v2_report import build_v2_report_bundle
+from bugarena.reporting.v2_report import build_precision_report, build_v2_report_bundle
 from bugarena.sandbox.security import (
     SecurityViolationError,
     scrub_sensitive_data,
@@ -942,7 +943,28 @@ async def session_confirm(answers: dict[str, Any], ctx: Context | None = None) -
     return _scrub_payload(res)
 
 
-@mcp.tool(description="Start a multi-browser site audit run for a confirmed session_token and run the initial DevTools sweep.")
+async def _precision_round(
+    run_id: str, profile: PrecisionProfile | None, cap: int | None, *, url: str | None = None
+) -> dict[str, Any] | None:
+    state = _SITE_COORDINATOR.precision_status(run_id)
+    if not state and profile is None:
+        if cap is not None:
+            raise ValueError("Select a precision_profile to set max_iterations.")
+        return None
+    policy = _SITE_COORDINATOR.sessions.get_session(run_id)["policy"]
+    if url is not None and url != policy.site_url:
+        raise ValueError("Start a precision audit with the site_url from session_confirm.")
+    selected = PrecisionProfile(profile or state["profile"])
+    limit = cap if cap is not None else state.get("max_iterations", 60)
+    if not 1 <= limit <= 60:
+        raise ValueError("max_iterations must be between 1 and 60.")
+    if state and (selected != state["profile"] or limit != state["max_iterations"]):
+        raise ValueError("Precision profile and iteration limit are fixed for this run.")
+    result = await _SITE_COORDINATOR.precision_round(run_id, selected.value, limit)
+    return _scrub_payload(result)
+
+
+@mcp.tool(description="Start a site audit. Set precision_profile to strict, standard, or minimal for one read-only background Chrome QA iteration.")
 async def site_audit_start(
     url: str,
     run_id: str,
@@ -951,6 +973,8 @@ async def site_audit_start(
     panels: str | list[str] = "all",
     watch_mode: str | None = None,
     ctx: Context | None = None,
+    precision_profile: PrecisionProfile | None = None,
+    max_iterations: int | None = None,
 ) -> dict[str, Any]:
     """Begin multi-browser DevTools site audit strictly after session_confirm & IDE browser permission."""
     sess = _authorize_v2_tool(run_id, "site_audit_start", session_token)
@@ -959,6 +983,9 @@ async def site_audit_start(
         chosen, extra_ovr = await _request_ide_browser_permission(ctx, target_url=url)
         if chosen:
             _SITE_COORDINATOR.sessions.grant_browsers(run_id, chosen, overrides=extra_ovr)
+    precision = await _precision_round(run_id, precision_profile, max_iterations, url=url)
+    if precision is not None:
+        return precision
     res = await _SITE_COORDINATOR.start_and_run_round(
         run_id,
         headless=headless,
@@ -970,7 +997,7 @@ async def site_audit_start(
     return _scrub_payload(res)
 
 
-@mcp.tool(description="Execute another multi-browser DevTools inspection, verification, and honesty-audit round for an active site_audit run_id.")
+@mcp.tool(description="Advance an authorized site audit by one round. Precision runs retain their profile and route queue.")
 async def site_audit_round(
     run_id: str,
     headless: bool | None = None,
@@ -978,6 +1005,8 @@ async def site_audit_round(
     session_token: str = "",
     watch_mode: str | None = None,
     ctx: Context | None = None,
+    precision_profile: PrecisionProfile | None = None,
+    max_iterations: int | None = None,
 ) -> dict[str, Any]:
     """Execute one multi-browser site audit round on an existing confirmed session."""
     sess = _authorize_v2_tool(run_id, "site_audit_round", session_token)
@@ -985,6 +1014,9 @@ async def site_audit_round(
         chosen, extra_ovr = await _request_ide_browser_permission(ctx, target_url=sess["policy"].site_url)
         if chosen:
             _SITE_COORDINATOR.sessions.grant_browsers(run_id, chosen, overrides=extra_ovr)
+    precision = await _precision_round(run_id, precision_profile, max_iterations)
+    if precision is not None:
+        return precision
     res = await _SITE_COORDINATOR.start_and_run_round(
         run_id,
         headless=headless,
@@ -999,6 +1031,9 @@ async def site_audit_round(
 async def site_audit_status(run_id: str, session_token: str = "") -> dict[str, Any]:
     """Inspect status and EvidenceVault chain validity for a site audit run."""
     _authorize_v2_tool(run_id, "site_audit_status", session_token)
+    precision = _SITE_COORDINATOR.precision_status(run_id)
+    if precision:
+        return _scrub_payload(precision)
     res = await asyncio.to_thread(_SITE_COORDINATOR.status, run_id)
     return _scrub_payload(res)
 
@@ -1095,6 +1130,9 @@ async def report_build(
     """Render REPORT.md and REPORT.pdf strictly from verified CONFIRMED findings."""
     sess = _authorize_v2_tool(run_id, "report_build", session_token)
     rdir = Path(sess["run_dir"])
+    precision = _SITE_COORDINATOR.precision_status(run_id)
+    if precision:
+        return await asyncio.to_thread(build_precision_report, rdir, _scrub_payload(precision), formats or ["md", "pdf"])
     vault = EvidenceVault(rdir)
     sb = AgentScoreboard(rdir)
     ledger = ClaimLedger(rdir, vault=vault, scoreboard=sb)

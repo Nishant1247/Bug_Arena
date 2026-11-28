@@ -9,11 +9,14 @@ import os
 import re
 import threading
 import webbrowser
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from bugarena.agents.registry import SITE_ANALYST_ROLES
+from bugarena.audit.ledger import AuditApiSync
 from bugarena.browser import AccessPolicy, BrowserCursor, SessionManager, discover_browsers
+from bugarena.inspect import runner
 from bugarena.inspect.collectors import (
     collect_application,
     collect_console_and_issues,
@@ -25,6 +28,7 @@ from bugarena.inspect.collectors import (
     enable_base_domains,
 )
 from bugarena.inspect.matrix import InspectCoverageMatrix
+from bugarena.inspect.precision import PrecisionRun
 from bugarena.inspect.runner import collect_cross_browser_diff, run_full_site_inspection
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault, TranscriptLogger
 from bugarena.truth.claims import ClaimStatus
@@ -76,6 +80,40 @@ class SiteAuditCoordinator:
         self.sessions = SessionManager(default_output_root=output_root)
         self._runs: dict[str, dict[str, Any]] = {}
         self._watch: dict[str, dict[str, Any]] = {}
+        self._precision_locks: dict[str, asyncio.Lock] = {}
+
+
+    def _precision_run(self, session: dict, profile: str, max_iterations: int) -> PrecisionRun:
+        if not 1 <= max_iterations <= 60:
+            raise ValueError("max_iterations must be between 1 and 60.")
+        run_dir = Path(session["run_dir"])
+        vault = EvidenceVault(run_dir)
+        policy = session["policy"].model_copy(update={"allow_subdomains": False})
+        executable = session.get("detected_browsers", {}).get("chrome", {}).get("executable", "")
+        observe = partial(runner.observe_precision_route, executable=executable, policy=policy,
+                          vault=vault, scope_paths=tuple(session.get("scope_paths", ["/"])))
+        run = PrecisionRun(session, profile, max_iterations, observe, vault, None)
+        run.sync = AuditApiSync(policy.site_url, session["run_id"], run.state["remote_run_id"])
+        return run
+
+    async def precision_round(self, run_id: str, profile: str = "strict", max_iterations: int = 60) -> dict[str, Any]:
+        """Commit one strict public QA iteration without overlapping another iteration in this session."""
+        session = self.sessions.get_session(run_id)
+        if "chrome" not in session.get("browsers", []):
+            raise PermissionError("Precision QA requires a session grant for Chrome.")
+        if not session.get("detected_browsers", {}).get("chrome", {}).get("found"):
+            raise FileNotFoundError("Granted Chrome executable was not found.")
+        async with self._precision_locks.setdefault(run_id, asyncio.Lock()):
+            run = self._precision_run(session, profile, max_iterations)
+            return await run.advance()
+
+    def precision_status(self, run_id: str) -> dict[str, Any]:
+        session = self.sessions.get_session(run_id)
+        path = Path(session["run_dir"]) / "precision_ledger.json"
+        if not path.is_file():
+            return {}
+        state = json.loads(path.read_text(encoding="utf-8"))
+        return self._precision_run(session, state["profile"], state["max_iterations"]).summarize()
 
     def ensure_watch_runtime(
         self,

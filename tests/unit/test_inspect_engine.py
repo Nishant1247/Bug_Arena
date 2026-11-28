@@ -105,3 +105,48 @@ def test_cross_browser_diff_flags_browser_specific_bugs(tmp_path: Path):
     assert len(diff_res["diffs"]) == 2
     assert len(diff_res["findings"]) == 2
     assert vault.verify_chain()["valid"] is True
+
+
+def test_precision_round_clean_replay_and_final_gate(tmp_path, monkeypatch):
+    from bugarena.inspect import runner
+    from bugarena.inspect.site_audit import SiteAuditCoordinator
+
+    coord = SiteAuditCoordinator(tmp_path)
+    policy = AccessPolicy.from_answers({"site_url": "https://fixture.example/"})
+    session = {"run_dir": tmp_path, "run_id": "local", "policy": policy, "browsers": ["chrome"],
+               "detected_browsers": {"chrome": {"executable": "stub", "found": True}}, "scope_paths": ["/"]}
+    monkeypatch.setattr(coord.sessions, "get_session", lambda _: session)
+    monkeypatch.delenv("USER_API_BASE_URL", raising=False)
+    monkeypatch.delenv("USER_API_KEY_ENV", raising=False)
+    loads = []
+
+    async def observe(*, executable, policy, vault, scope_paths, url, viewport, calibrate):
+        loads.append((url, viewport, calibrate))
+        img = vault.record_artifact(b"PNG fixture", tool_name="fixture", ext=".png", is_binary=True)
+        ev = vault.record_artifact("input#search lacks label", tool_name="fixture.DOM")
+        ax = vault.record_artifact("textbox has empty name", tool_name="fixture.AX")
+        packet = {"route": url, "viewport": viewport, "agent": "dom-a11y-analyst",
+                  "observation": "Unlabelled input#search", "calculation": "empty names = 1",
+                  "rationale": "Visible input has no accessible name", "verdict": "LEAD",
+                  "impact": "Screen reader users cannot identify the search input.",
+                  "hypotheses": ["Missing label", "Hidden label"], "steps": ["Visit page", "Inspect input#search"],
+                  "expected": "Named search field", "observed": "Name is empty", "root_cause_key": "label:search",
+                  "confidence": 0.9, "evidence_refs": [ev.evidence_id]}
+        return {"findings": [{"title": "Search field lacks a label", "subagent_packet": packet, "severity": "Medium"}],
+                "evidence_refs": [img.evidence_id, ev.evidence_id, ax.evidence_id],
+                "independent_checks": [{"root_cause_key": "label:search", "method": "AXTree",
+                                        "observed": "Empty textbox name", "evidence_ref": ax.evidence_id}],
+                "links": ["https://elsewhere.example/path"], "controls_found": 1, "controls_tried": 0}
+    monkeypatch.setattr(runner, "observe_precision_route", observe, raising=False)
+    assert coord.precision_status("local") == {}
+    result = asyncio.run(coord.precision_round("local", "strict", 1))
+    assert len(loads) == 3 * (1 + 3)
+    assert sum(int(cal) for _, _, cal in loads) == 1
+    assert result["completed"] and result["quality_gate"]["passed"]
+    assert result["report"]["metrics"]["unique_confirmed"] == 1
+    assert result["report"]["metrics"]["affected_locations"] == 3
+    assert result["report"]["metrics"]["interaction_coverage_pct"] == 0
+    assert "https://elsewhere.example/path" not in result["coverage_and_limits"]["unvisited_routes"]
+    assert coord.precision_status("local") == result
+    assert asyncio.run(coord.precision_round("local", "strict", 1)) == result
+    assert len(loads) == 12

@@ -89,7 +89,8 @@ async def _chromium_render_pdf(html_path: Path, pdf_path: Path, executable: str,
         await cursor.close()
 
 
-def _render_html_from_report(run_dir: Path, md_text: str, confirmed: list[Claim], vault: EvidenceVault) -> str:
+def _render_html_from_report(run_dir: Path, md_text: str, confirmed: list[Claim], vault: EvidenceVault,
+                             screenshot_refs: set[str] | None = None) -> str:
     img_tags: list[str] = []
     seen_ev: set[str] = set()
     ref_to_claims: dict[str, list[str]] = {}
@@ -98,6 +99,8 @@ def _render_html_from_report(run_dir: Path, md_text: str, confirmed: list[Claim]
             ref_to_claims.setdefault(ref, []).append(c.id)
 
     for ent in vault.entries():
+        if screenshot_refs is not None and ent.evidence_id not in screenshot_refs:
+            continue
         if ent.evidence_id in seen_ev:
             continue
         if "replay/" in ent.rel_path or ent.tool_name.startswith("watch.replay"):
@@ -470,6 +473,23 @@ def build_v2_report_bundle(
     }
     (rdir / "report.json").write_text(json.dumps(report_json, indent=2), encoding="utf-8")
 
+    pdf_engine, pdf_error = _export_pdf(rdir, formats, md_text, confirmed, vault, allow_fallback_pdf)
+    return {
+        "run_dir": str(rdir),
+        "report_md": str(rdir / "REPORT.md") if "md" in formats else "",
+        "report_pdf": str(rdir / "REPORT.pdf") if "pdf" in formats else "",
+        "report_json": str(rdir / "report.json"),
+        "confirmed_count": len(confirmed),
+        "unverified_count": len(unverified),
+        "vault_errors": list(chain["errors"]),
+        "analysis": analysis_summary,
+        "pdf_engine": pdf_engine,
+        "pdf_error": pdf_error,
+    }
+
+
+def _export_pdf(rdir: Path, formats: tuple[str, ...] | list[str], md_text: str, confirmed: list[Claim],
+                vault: EvidenceVault, allow_fallback_pdf: bool, screenshot_refs: set[str] | None = None) -> tuple[str, str]:
     pdf_engine = "none"
     pdf_error = ""
     if "pdf" in formats:
@@ -477,7 +497,7 @@ def build_v2_report_bundle(
         installed = [b for b in discover_browsers() if b.found]
         if installed:
             html_tmp = rdir / "_render_report.html"
-            html_tmp.write_text(_render_html_from_report(rdir, md_text, confirmed, vault), encoding="utf-8")
+            html_tmp.write_text(_render_html_from_report(rdir, md_text, confirmed, vault, screenshot_refs), encoding="utf-8")
             try:
                 def _run_pdf() -> None:
                     asyncio.run(_chromium_render_pdf(html_tmp, pdf_path, installed[0].executable, installed[0].name))
@@ -511,15 +531,60 @@ def build_v2_report_bundle(
         else:
             raise RuntimeError("No Chromium browser available for Page.printToPDF.")
 
-    return {
-        "run_dir": str(rdir),
-        "report_md": str(rdir / "REPORT.md") if "md" in formats else "",
-        "report_pdf": str(rdir / "REPORT.pdf") if "pdf" in formats else "",
-        "report_json": str(rdir / "report.json"),
-        "confirmed_count": len(confirmed),
-        "unverified_count": len(unverified),
-        "vault_errors": list(chain["errors"]),
-        "analysis": analysis_summary,
-        "pdf_engine": pdf_engine,
-        "pdf_error": pdf_error,
-    }
+    return pdf_engine, pdf_error
+
+
+def build_precision_report(run_dir: Path, state: dict[str, Any], formats: list[str]) -> dict[str, Any]:
+    """Export the completed, gated report using the same evidence vault as discovery."""
+    report = state.get("report")
+    if not state.get("completed") or not state.get("quality_gate", {}).get("passed") or report is None:
+        raise ValueError("Precision report withheld until the run ends and the quality gate passes.")
+    vault = EvidenceVault(run_dir)
+    if not vault.verify_chain()["valid"]:
+        raise ValueError("Precision report withheld because evidence integrity verification failed.")
+    findings = report["findings"]
+    refs = {ref for finding in findings for ref in finding["evidence_refs"]}
+    if refs.difference(entry.evidence_id for entry in vault.entries()):
+        raise ValueError("Confirmed finding references missing vault evidence.")
+
+    def cell(value: Any) -> str:
+        if isinstance(value, list):
+            value = ", ".join(map(str, value))
+        return html.escape(str(value)).replace("|", r"\|").replace("\n", " ")
+
+    lines = ["# Precision QA audit", "", "## Confirmed findings", "",
+             "| Priority | Finding | Impact | Evidence | Affected locations |",
+             "| --- | --- | --- | --- | --- |"]
+    for item in findings:
+        lines.append("| " + " | ".join(cell(item[k]) for k in
+                     ("priority", "finding", "impact", "evidence_refs", "affected_locations")) + " |")
+    if not findings:
+        lines.append("\nNo confirmed findings.")
+    for item in findings:
+        lines.extend(["", "### " + cell(item["finding"]), ""])
+        for index, step in enumerate(item["steps"], 1):
+            lines.append(f"{index}. {cell(step)}")
+        for key in ("expected", "observed", "impact", "calculation", "suggested_fix"):
+            lines.append(f"\n**{key.replace('_', ' ').capitalize()}** {cell(item.get(key, ''))}")
+    for key, heading in (("intermittent", "Intermittent"), ("retracted", "Retracted and not reproduced")):
+        lines.extend(["", "## " + heading, ""])
+        for item in report[key]:
+            lines.append(f"- {cell(item.get('finding') or item['root_cause_key'])} — {cell(item.get('reason', ''))}")
+        if not report[key]:
+            lines.append("None.")
+    for key, heading in (("metrics", "Metrics"), ("calibration", "Calibration"), ("coverage_and_limits", "Coverage and limits")):
+        lines.extend(["", "## " + heading, ""])
+        for name, value in report[key].items():
+            if isinstance(value, dict):
+                value = json.dumps(value, ensure_ascii=False)
+            lines.append(f"- **{cell(name.replace('_', ' '))}** {cell(value)}")
+    lines.extend(["", "Precision does not measure recall.", "", "## LEARNED_RULES", ""])
+    lines.extend("- " + cell(rule) for rule in report["learned_rules"])
+    md_text = "\n".join(lines) + "\n"
+    if "md" in formats:
+        (run_dir / "REPORT.md").write_text(md_text, encoding="utf-8")
+    (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    engine, error = _export_pdf(run_dir, formats, md_text, [], vault, False, refs)
+    return {"run_dir": str(run_dir), "report_md": str(run_dir / "REPORT.md") if "md" in formats else "",
+            "report_json": str(run_dir / "report.json"), "report_pdf": str(run_dir / "REPORT.pdf") if "pdf" in formats else "",
+            "pdf_engine": engine, "pdf_error": error, "confirmed_count": len(findings)}
