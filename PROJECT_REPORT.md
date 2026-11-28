@@ -1,8 +1,8 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-27T19:00:12+00:00`
+- **Generated (UTC):** `2026-11-28T11:41:48+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `3166dae`
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `c3e61ca`
 - **Tracked Files:** `217` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (186 passed, 6 deselected in 101.41s (0:01:41))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (192 passed, 6 deselected in 132.12s (0:02:12))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -40,8 +40,8 @@ Total registered tools: **38**
 | `fix_loop_start` | Execute test-first fix evaluation over confirmed ledger findings (LLM generation gated by auto_generate). |
 | `session_prepare` | Detect installed Chrome/Brave/Helium browsers, check API key presence, and return the 13-question pre-start gate without launching any browser. |
 | `session_confirm` | Validate questionnaire answers, request IDE browser permission when omitted, enforce passive mode when unauthorized, write scope_and_authorization.md, and issue a session token. |
-| `site_audit_start` | Start a multi-browser site audit run for a confirmed session_token and run the initial DevTools sweep. |
-| `site_audit_round` | Execute another multi-browser DevTools inspection, verification, and honesty-audit round for an active site_audit run_id. |
+| `site_audit_start` | Start a site audit. Set precision_profile to strict, standard, or minimal for one read-only background Chrome QA iteration. |
+| `site_audit_round` | Advance an authorized site audit by one round. Precision runs retain their profile and route queue. |
 | `site_audit_status` | Return confirmed/retracted/rejected claim counts, vault integrity, and details for a site_audit run_id. |
 | `browser_cursor_list` | List live or registered [mcp_<browser>] cursor workers, PIDs, ports, and states for a run_id. |
 | `inspect_panel` | Run targeted DevTools panel inspection (Elements, Console, Network, Application, Performance/Sensors) on one granted browser. |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `c3e61ca feat(precision): add S1-S9 roles, SubagentPacket schema, dedupe, verifier & quality gate`
 - `3166dae chore(watch): harden security, truth verification, and traceability`
 - `674a093 feat(watch): wire truth/safety gating, visible audit defaults, replay & verify pack`
 - `192c11f feat(watch): add bounded screencast recorder and CSP-hardened offline replay`
@@ -107,23 +108,24 @@ No open audit findings detected in the current codebase.
 - `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
 - `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
 - `2c71f64 feat(browser): require explicit IDE browser permission with no predefined default`
-- `6b0a52b docs: complete v2 requirements traceability with observed proof`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
-M  PROJECT_REPORT.md
-A  docs/PRECISION_QA_PLAN.md
-A  src/bugarena/agents/prompts/content_consistency_analyst.md
-A  src/bugarena/agents/prompts/interaction_analyst.md
-A  src/bugarena/agents/prompts/keyboard_a11y_analyst.md
-A  src/bugarena/agents/prompts/precision_calculator.md
-A  src/bugarena/agents/prompts/severity_calculator.md
-A  src/bugarena/agents/prompts/triage_reasoner.md
-M  src/bugarena/agents/registry.py
-A  src/bugarena/inspect/precision.py
-M  src/bugarena/truth/claims.py
-A  tests/unit/test_precision_qa.py
+M .agents/skills/bugarena-repair/SKILL.md
+ M docs/configuration.md
+ M docs/tools.md
+M  src/bugarena/audit/ledger.py
+M  src/bugarena/browser/cursor.py
+M  src/bugarena/inspect/collectors.py
+M  src/bugarena/inspect/precision.py
+M  src/bugarena/inspect/runner.py
+ M src/bugarena/inspect/site_audit.py
+ M src/bugarena/reporting/v2_report.py
+ M src/bugarena/server.py
+ M tests/unit/test_inspect_engine.py
+M  tests/unit/test_precision_qa.py
 ?? bug_report_ecc/
+?? tests/unit/test_precision_collectors.py
 ```
 
 ## How This Report Stays Updated

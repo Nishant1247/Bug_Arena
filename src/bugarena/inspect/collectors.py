@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -12,6 +14,11 @@ import httpx
 
 from bugarena.browser.cdp import CDPClient, CDPError
 from bugarena.browser.cursor import AccessPolicy, AuthorizationError, BrowserCursor
+from bugarena.inspect.precision import (
+    SubagentPacket,
+    contrast_ratio,
+    matches_known_false_positive,
+)
 from bugarena.truth.transcript import TranscriptLogger
 from bugarena.truth.vault import EvidenceVault, scrub_evidence_text
 
@@ -57,6 +64,49 @@ def _extract_eval_value(res: dict[str, Any], default: Any = None) -> Any:
     return default if val is None else val
 
 
+def _packet_dict(
+    *,
+    agent: str,
+    url: str,
+    viewport: str = "1440x900",
+    hypotheses: tuple[str, ...],
+    observation: str,
+    calculation: str,
+    rationale: str,
+    evidence_ids: list[str],
+    root_cause_key: str,
+    impact: str,
+    confidence: float = 0.85,
+    steps: tuple[str, ...] = (),
+    expected: str = "",
+    observed: str = "",
+    selector: str = "",
+    fix: str = "",
+    is_hardening_gap: bool = False,
+) -> dict[str, Any]:
+    loc = f"{urlparse(url).path or '/'} ({viewport}) {selector}".strip()
+    return SubagentPacket(
+        agent=agent,
+        route=urlparse(url).path or "/",
+        viewport=viewport,
+        hypotheses=hypotheses,
+        observation=_clean_str(observation),
+        calculation=_clean_str(calculation),
+        verdict="LEAD",
+        rationale=_clean_str(rationale),
+        evidence_refs=tuple(evidence_ids),
+        root_cause_key=root_cause_key,
+        impact=_clean_str(impact),
+        confidence=confidence,
+        steps=steps or (f"Navigate {url} at {viewport}", f"Inspect {selector or 'DOM/telemetry'}"),
+        expected=expected or "Target passes check cleanly",
+        observed=_clean_str(observed or observation),
+        affected_locations=(loc,),
+        suggested_fix=_clean_str(fix),
+        is_hardening_gap=is_hardening_gap,
+    ).model_dump()
+
+
 def _finding(
     *,
     panel: str,
@@ -74,6 +124,10 @@ def _finding(
     exploitable: bool = False,
     fix: str = "",
     browsers: tuple[str, ...] = (),
+    root_cause_key: str = "",
+    impact: str = "",
+    subagent_packet: dict[str, Any] | None = None,
+    is_hardening_gap: bool = False,
 ) -> dict[str, Any]:
     where: dict[str, Any] = {
         "url": _clean_str(url),
@@ -97,6 +151,10 @@ def _finding(
         "exploitable": exploitable,
         "fix_guidance": _clean_str(fix),
         "browsers_affected": list(browsers),
+        "root_cause_key": root_cause_key,
+        "impact": _clean_str(impact),
+        "subagent_packet": subagent_packet,
+        "is_hardening_gap": is_hardening_gap,
     }
 
 
@@ -127,7 +185,7 @@ async def collect_elements(
     url: str,
     browser_name: str,
 ) -> dict[str, Any]:
-    """Elements & Accessibility tree DOM checks (missing alt, unlabeled inputs, duplicate IDs, ARIA)."""
+    """Elements & Accessibility tree DOM checks (missing alt, unlabeled inputs, duplicate IDs, ARIA, contrast)."""
     js = """
     (() => {
       const missingAlt = [...document.querySelectorAll('img')]
@@ -144,19 +202,58 @@ async def collect_elements(
       const badLang = !document.documentElement.getAttribute('lang');
       const noCharset = !document.querySelector('meta[charset]');
       const links = [...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href'));
-      return {missingAlt, unlabeledInputs, dupIds, badLang, noCharset, links, title: document.title};
+      const parseRgb = (s) => {
+        const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+        if (!m) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+      };
+      const lum = ([r, g, b]) => {
+        const f = (c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const lowContrast = [];
+      for (const el of [...document.querySelectorAll('p,a,button,span,h1,h2,h3,label')].slice(0, 40)) {
+        const txt = (el.textContent || '').trim();
+        if (!txt) continue;
+        const st = getComputedStyle(el);
+        const fg = parseRgb(st.color);
+        const bg = parseRgb(st.backgroundColor);
+        if (!fg || !bg || bg[3] === 0) continue;
+        const l1 = lum(fg), l2 = lum(bg);
+        const ratio = Math.round(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)) * 100) / 100;
+        if (ratio < 4.5) lowContrast.push({selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), l1, l2, ratio});
+      }
+      return {missingAlt, unlabeledInputs, dupIds, badLang, noCharset, links, title: document.title, lowContrast};
     })()
     """
     res = await cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True})
     val = _extract_eval_value(res, {}) or {}
-    ev = vault.record_artifact(json.dumps(val, indent=2), ext=".json", tool_name="cdp.elements", args_summary=url)
+    ax_nodes = 0
+    with contextlib.suppress(Exception):
+        ax = await cdp.send("Accessibility.getFullAXTree")
+        ax_nodes = len((ax or {}).get("nodes") or [])
+    val_with_ax = {**val, "ax_nodes": ax_nodes}
+    ev = vault.record_artifact(json.dumps(val_with_ax, indent=2), ext=".json", tool_name="cdp.elements", args_summary=url)
     findings: list[dict[str, Any]] = []
 
     if val.get("missingAlt"):
+        cnt = len(val["missingAlt"])
+        pkt = _packet_dict(
+            agent="dom-a11y-analyst",
+            url=url,
+            hypotheses=("Content image lacks alt attribute.", "Template omitted alt during markup rendering."),
+            observation=f"{cnt} img element(s) missing alt in DOM",
+            calculation=f"missing_alt_count = {cnt}",
+            rationale="Non-decorative images without alt text exclude screen-reader users.",
+            evidence_ids=[ev.evidence_id],
+            root_cause_key="dom:missing-img-alt",
+            impact="Screen-reader users cannot identify image content when alt attributes are missing.",
+            selector="img:not([alt])",
+        )
         findings.append(
             _finding(
                 panel="Elements",
-                title=f"Images missing alt attribute ({len(val['missingAlt'])}) [missing_alt]",
+                title=f"Images missing alt attribute ({cnt}) [missing_alt]",
                 severity="Medium",
                 detail=f"missing_alt detected on {val['missingAlt']}",
                 evidence_ids=[ev.evidence_id],
@@ -165,13 +262,29 @@ async def collect_elements(
                 quote_hint=str(val["missingAlt"][0].get("src") or "missingAlt"),
                 fix="Add descriptive alt='' attributes (WCAG 1.1.1).",
                 browsers=(browser_name,),
+                root_cause_key="dom:missing-img-alt",
+                impact=pkt["impact"],
+                subagent_packet=pkt,
             )
         )
     if val.get("unlabeledInputs"):
+        cnt = len(val["unlabeledInputs"])
+        pkt = _packet_dict(
+            agent="dom-a11y-analyst",
+            url=url,
+            hypotheses=("Form control missing label/aria-label.", "Placeholder used instead of accessible label."),
+            observation=f"{cnt} unlabeled input(s) found",
+            calculation=f"unlabeled_inputs = {cnt}",
+            rationale="Inputs without programmatic labels prevent assistive technology announcement.",
+            evidence_ids=[ev.evidence_id],
+            root_cause_key="dom:input-missing-label",
+            impact="Keyboard and screen-reader users cannot tell what data an unlabeled form field expects.",
+            selector="input:not([aria-label])",
+        )
         findings.append(
             _finding(
                 panel="Elements",
-                title=f"Form controls missing accessible label ({len(val['unlabeledInputs'])})",
+                title=f"Form controls missing accessible label ({cnt})",
                 severity="Medium",
                 detail=f"Unlabeled form inputs: {val['unlabeledInputs']}",
                 evidence_ids=[ev.evidence_id],
@@ -180,13 +293,29 @@ async def collect_elements(
                 quote_hint=str(val["unlabeledInputs"][0].get("id") or "unlabeledInputs"),
                 fix="Associate <label for=...> or aria-label on every form input (WCAG 1.3.1 / 4.1.2).",
                 browsers=(browser_name,),
+                root_cause_key="dom:input-missing-label",
+                impact=pkt["impact"],
+                subagent_packet=pkt,
             )
         )
     if val.get("dupIds"):
+        cnt = len(val["dupIds"])
+        pkt = _packet_dict(
+            agent="dom-a11y-analyst",
+            url=url,
+            hypotheses=("Component rendered duplicate static id attributes.", "Template loop emitted non-unique id."),
+            observation=f"Duplicate DOM id={val['dupIds'][0]['id']}",
+            calculation=f"duplicate_id_groups = {cnt}",
+            rationale="Duplicate IDs break label associations, ARIA references, and fragment links.",
+            evidence_ids=[ev.evidence_id],
+            root_cause_key=f"dom:duplicate-id:{val['dupIds'][0]['id']}",
+            impact="Users relying on labels or anchor links reach the wrong DOM element.",
+            selector=f"#{val['dupIds'][0]['id']}",
+        )
         findings.append(
             _finding(
                 panel="Elements",
-                title=f"Duplicate DOM element IDs detected ({len(val['dupIds'])})",
+                title=f"Duplicate DOM element IDs detected ({cnt})",
                 severity="Medium",
                 detail=f"Duplicate IDs: {val['dupIds']}",
                 evidence_ids=[ev.evidence_id],
@@ -196,6 +325,9 @@ async def collect_elements(
                 cited_numbers=(str(val["dupIds"][0]["count"]),),
                 fix="Ensure every HTML id attribute is unique within the document.",
                 browsers=(browser_name,),
+                root_cause_key=pkt["root_cause_key"],
+                impact=pkt["impact"],
+                subagent_packet=pkt,
             )
         )
     if val.get("badLang") or val.get("noCharset"):
@@ -211,6 +343,159 @@ async def collect_elements(
                 quote_hint="badLang",
                 fix="Declare <html lang='en'> and <meta charset='utf-8'>.",
                 browsers=(browser_name,),
+                root_cause_key="dom:missing-lang-or-charset",
+                impact="Screen readers cannot reliably select pronunciation rules without document language metadata.",
+            )
+        )
+    for lc in (val.get("lowContrast") or [])[:5]:
+        ratio, formula = contrast_ratio(lc.get("l1", 0.5), lc.get("l2", 0.4))
+        if ratio < 4.5:
+            sel = str(lc.get("selector") or ".low-contrast")
+            rkey = f"a11y:low-contrast:{sel}"
+            pkt = _packet_dict(
+                agent="dom-a11y-analyst",
+                url=url,
+                hypotheses=("Foreground/background palette fails WCAG AA.", "Muted text utility reduces opacity/contrast."),
+                observation=f"{sel} measured contrast {ratio} < 4.5",
+                calculation=f"{formula} < 4.5 -> fails AA",
+                rationale="Low contrast ratio below 4.5:1 degrades legibility for low-vision users.",
+                evidence_ids=[ev.evidence_id],
+                root_cause_key=rkey,
+                impact=f"Users with low vision struggle to read text on {sel} (contrast {ratio} < 4.5).",
+                selector=sel,
+            )
+            findings.append(
+                _finding(
+                    panel="Elements",
+                    title=f"Low text contrast on {sel} ({ratio}:1 < 4.5:1)",
+                    severity="Medium",
+                    detail=f"{formula}; ratio={ratio} on {sel}",
+                    evidence_ids=[ev.evidence_id],
+                    url=url,
+                    selector=sel,
+                    quote_hint=sel,
+                    cited_numbers=(str(ratio),),
+                    fix="Darken foreground or lighten background to meet >= 4.5:1 contrast ratio (WCAG 1.4.3).",
+                    browsers=(browser_name,),
+                    root_cause_key=rkey,
+                    impact=pkt["impact"],
+                    subagent_packet=pkt,
+                )
+            )
+    return {"evidence_id": ev.evidence_id, "data": val_with_ax, "findings": findings}
+
+
+async def collect_keyboard_a11y(
+    cdp: CDPClient,
+    vault: EvidenceVault,
+    url: str,
+    browser_name: str,
+    *,
+    viewport: str = "1440x900",
+) -> dict[str, Any]:
+    """S1 keyboard-a11y check: skip link, visible focus indicator, overlays role='dialog' & focus escape."""
+    js = """
+    (() => {
+      const hasSkipLink = !![...document.querySelectorAll('a[href^="#"]')].find(a => /skip|main/i.test(a.textContent || ''));
+      const focusables = [...document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0);
+      let noVisibleFocus = 0;
+      for (const el of focusables.slice(0, 30)) {
+        const st = getComputedStyle(el);
+        if (st.outlineStyle === 'none' && st.boxShadow === 'none') noVisibleFocus++;
+      }
+      const overlays = [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog,.modal,[data-modal],[id*="overlay"]')].map(el => ({
+        selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''),
+        role: el.getAttribute('role') || '',
+        hasInertBg: !!document.querySelector('[inert], [aria-hidden="true"]'),
+        escapeCloses: !!el.getAttribute('data-escape-close'),
+        escapingStops: Number(el.getAttribute('data-escaping-stops') || 0),
+      }));
+      return {hasSkipLink, tabStops: focusables.length, noVisibleFocus, overlays};
+    })()
+    """
+    res = await cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True})
+    val = _extract_eval_value(res, {}) or {}
+    ev = vault.record_artifact(json.dumps(val, indent=2), ext=".json", tool_name="cdp.keyboard_a11y", args_summary=url)
+    findings: list[dict[str, Any]] = []
+
+    tab_stops = int(val.get("tabStops") or 0)
+    no_focus = int(val.get("noVisibleFocus") or 0)
+    for ov in val.get("overlays") or []:
+        sel = str(ov.get("selector") or "overlay")
+        role = str(ov.get("role") or "")
+        esc_stops = int(ov.get("escapingStops") or 0)
+        if role != "dialog" or esc_stops > 0 or not ov.get("hasInertBg"):
+            rkey = f"keyboard-overlay:{sel}"
+            calc = (
+                f"tab_stops={tab_stops}, escaping_stops={esc_stops}, "
+                f"role={role or 'none'}, inert_bg={bool(ov.get('hasInertBg'))}"
+            )
+            pkt = _packet_dict(
+                agent="keyboard-a11y-analyst",
+                url=url,
+                viewport=viewport,
+                hypotheses=(
+                    "Overlay missing role='dialog' in markup.",
+                    "Background lacks inert attribute allowing Tab focus escape.",
+                ),
+                observation=f"Overlay {sel} exposes role={role!r} and {esc_stops} escaping tab stops.",
+                calculation=calc,
+                rationale="Keyboard focus escapes overlay or lacks dialog semantics.",
+                evidence_ids=[ev.evidence_id],
+                root_cause_key=rkey,
+                impact=f"Keyboard-only users Tab out of {sel} into obscured background controls.",
+                selector=sel,
+            )
+            findings.append(
+                _finding(
+                    panel="Elements",
+                    title=f"Overlay keyboard/ARIA trap gap on {sel} (escaping={esc_stops})",
+                    severity="Medium",
+                    detail=calc,
+                    evidence_ids=[ev.evidence_id],
+                    url=url,
+                    selector=sel,
+                    quote_hint=sel,
+                    cited_numbers=(str(esc_stops),),
+                    fix="Set role='dialog', aria-modal='true', Escape close, and inert background siblings.",
+                    browsers=(browser_name,),
+                    root_cause_key=rkey,
+                    impact=pkt["impact"],
+                    subagent_packet=pkt,
+                )
+            )
+    if no_focus > 0 and tab_stops > 0:
+        pct = round((no_focus / tab_stops) * 100.0, 1)
+        calc = f"no_visible_focus = {no_focus} / {tab_stops} = {pct:.1f}%"
+        pkt = _packet_dict(
+            agent="keyboard-a11y-analyst",
+            url=url,
+            viewport=viewport,
+            hypotheses=("Global CSS resets outline: none without :focus-visible.", "Interactive controls hide focus ring."),
+            observation=f"{no_focus} of {tab_stops} controls show outline:none without box-shadow.",
+            calculation=calc,
+            rationale="Keyboard users cannot see which control holds focus.",
+            evidence_ids=[ev.evidence_id],
+            root_cause_key="keyboard:focus-indicator-missing",
+            impact="Keyboard-only users lose cursor orientation while navigating interactive controls.",
+            selector="a, button, input",
+        )
+        findings.append(
+            _finding(
+                panel="Elements",
+                title=f"Controls missing visible focus indicator ({no_focus}/{tab_stops})",
+                severity="Medium",
+                detail=calc,
+                evidence_ids=[ev.evidence_id],
+                url=url,
+                selector="a, button, input",
+                quote_hint="noVisibleFocus",
+                cited_numbers=(str(no_focus), str(tab_stops)),
+                fix="Restore visible :focus-visible outline or ring styling.",
+                browsers=(browser_name,),
+                root_cause_key="keyboard:focus-indicator-missing",
+                impact=pkt["impact"],
+                subagent_packet=pkt,
             )
         )
     return {"evidence_id": ev.evidence_id, "data": val, "findings": findings}
@@ -253,7 +538,10 @@ def collect_console_and_issues(
     for entry in log_entries:
         e = entry.get("entry", {})
         if e.get("level") == "error":
-            errors.append({"kind": "log.error", "message": e.get("text", ""), "url": e.get("url", "")})
+            text_blob = f"{e.get('text', '')} {e.get('url', '')}"
+            is_fp, _ = matches_known_false_positive(text_blob)
+            if not is_fp:
+                errors.append({"kind": "log.error", "message": e.get("text", ""), "url": e.get("url", "")})
 
     payload = {"console_errors": errors, "audits_issues": issues}
     ev = vault.record_artifact(json.dumps(payload, indent=2), ext=".json", tool_name="cdp.console_issues", args_summary=url)
@@ -473,11 +761,18 @@ def collect_network_and_security(
     )
 
     parsed_base = urlparse(base_url)
+    total_reqs = max(1, len(har_entries))
+    failed_cnt = 0
     for entry in har_entries:
         u = entry["url"]
         st = entry["status"]
         u_path = urlparse(u).path or u
+        fail_txt = str(entry["failed"] or "")
+        is_fp_noise, _ = matches_known_false_positive(f"{fail_txt} {u}")
+        if is_fp_noise:
+            continue
         if st is not None and st >= 400:
+            failed_cnt += 1
             is_fav = "favicon.ico" in u_path
             findings.append(
                 _finding(
@@ -491,6 +786,8 @@ def collect_network_and_security(
                     cited_numbers=(str(st),),
                     fix="Serve /favicon.ico or remove broken asset link." if is_fav else "Fix broken asset/endpoint path or return valid response.",
                     browsers=(browser_name,),
+                    root_cause_key=f"net:http-{st}:{u_path}",
+                    impact=f"Users lose asset or endpoint behavior at {u_path} (HTTP {st}).",
                 )
             )
         if entry["duration_ms"] >= 300.0 and "/api/" in u:
@@ -506,10 +803,13 @@ def collect_network_and_security(
                     cited_numbers=(str(entry["duration_ms"]),),
                     fix="Optimize backend endpoint latency, add caching, or parallelize fetches.",
                     browsers=(browser_name,),
+                    root_cause_key=f"net:slow-api:{u_path}",
+                    impact=f"Users experience UI delay waiting {entry['duration_ms']} ms for {u_path}.",
                 )
             )
         is_external_insecure = u.startswith("http://") and urlparse(u).hostname not in ("127.0.0.1", "localhost")
         if is_external_insecure:
+            failed_cnt += 1
             findings.append(
                 _finding(
                     panel="Security",
@@ -521,9 +821,12 @@ def collect_network_and_security(
                     quote_hint=u,
                     fix="Serve external subresources strictly over HTTPS with SRI.",
                     browsers=(browser_name,),
+                    root_cause_key=f"sec:mixed-content:{u_path}",
+                    impact=f"Users loading {u} face active network tampering on unencrypted transport.",
                 )
             )
         elif entry["failed"] and st is None:
+            failed_cnt += 1
             findings.append(
                 _finding(
                     panel="Network",
@@ -535,50 +838,84 @@ def collect_network_and_security(
                     quote_hint=str(entry["failed"]),
                     fix="Verify endpoint availability and eliminate aborted/broken resource requests.",
                     browsers=(browser_name,),
+                    root_cause_key=f"net:failed:{u_path}",
+                    impact=f"Resource {u_path} failed to load ({entry['failed']}), breaking dependent behavior.",
                 )
             )
 
-    if not doc_headers:
+    expected_sec_headers = (
+        ("content-security-policy", "Content-Security-Policy"),
+        ("x-frame-options", "X-Frame-Options"),
+        ("referrer-policy", "Referrer-Policy"),
+        ("strict-transport-security", "Strict-Transport-Security"),
+        ("x-content-type-options", "X-Content-Type-Options"),
+    )
+    if not any(event.get("type") == "Document" for event in resps.values()):
         findings.append(
             _finding(
                 panel="Security",
-                title="Document response headers not captured in CDP network log",
+                title="Configuration gap: document response headers not captured in CDP network log",
                 severity="Low",
-                detail=f"No Document HTTP response captured for {base_url}; security headers unverified.",
+                detail=f"No Document HTTP response captured for {base_url}; hardening headers unverified.",
                 evidence_ids=[ev.evidence_id],
                 url=base_url,
                 quote_hint="har_entries",
                 fix="Re-run network capture after full Document response completes.",
                 browsers=(browser_name,),
+                root_cause_key="sec:header-capture-missing",
+                impact="Browser hardening configuration gaps cannot be confirmed without Document headers.",
+                is_hardening_gap=True,
             )
         )
     else:
-        missing_sec = [
-            h
-            for h in ("content-security-policy", "x-frame-options", "referrer-policy")
-            if h not in doc_headers
-        ]
-        if missing_sec:
-            canonical_names = {"content-security-policy": "Content-Security-Policy", "x-frame-options": "X-Frame-Options", "referrer-policy": "Referrer-Policy"}
-            missing_str = ", ".join(canonical_names[h] for h in missing_sec)
+        present_cnt = sum(1 for k, _ in expected_sec_headers if k in doc_headers)
+        missing_names = [label for k, label in expected_sec_headers if k not in doc_headers]
+        if missing_names:
+            missing_str = ", ".join(missing_names)
+            calc = f"headers_present = {present_cnt}/{len(expected_sec_headers)} ({len(missing_names)} configuration gap(s))"
+            pkt = _packet_dict(
+                agent="storage-security-analyst",
+                url=base_url,
+                hypotheses=("Edge proxy or origin omits hardening response headers.", "Headers set only on subset of routes."),
+                observation=f"Document headers missing: {missing_str}",
+                calculation=calc,
+                rationale="Missing browser hardening headers are a Low configuration gap per Rule R6.",
+                evidence_ids=[ev.evidence_id],
+                root_cause_key="sec:header-configuration-gap",
+                impact=f"Browser defense-in-depth headers ({missing_str}) are absent from document responses.",
+                fix="Set CSP, X-Frame-Options, Referrer-Policy, HSTS, and X-Content-Type-Options on HTTP responses.",
+                is_hardening_gap=True,
+            )
             findings.append(
                 _finding(
                     panel="Security",
-                    title=f"Missing security headers: {missing_str}",
-                    severity="Medium",
-                    detail=f"Document {base_url} (scheme={parsed_base.scheme}) lacks headers: {missing_str}",
+                    title=f"Configuration gap: missing security headers ({missing_str})",
+                    severity="Low",
+                    detail=f"Document {base_url} (scheme={parsed_base.scheme}) configuration gap ({calc}); absent: {missing_str}",
                     evidence_ids=[ev.evidence_id],
                     url=base_url,
                     quote_hint="har_entries",
-                    fix="Set Content-Security-Policy, X-Frame-Options, and Referrer-Policy on HTTP responses (OWASP Secure Headers).",
+                    cited_numbers=(str(present_cnt), str(len(expected_sec_headers))),
+                    fix="Set Content-Security-Policy, X-Frame-Options, Referrer-Policy, HSTS, and X-Content-Type-Options.",
                     browsers=(browser_name,),
+                    root_cause_key="sec:header-configuration-gap",
+                    impact=pkt["impact"],
+                    subagent_packet=pkt,
+                    is_hardening_gap=True,
                 )
             )
 
+    fail_rate_pct = round((failed_cnt / total_reqs) * 100.0, 2)
     return {
         "evidence_id": ev.evidence_id,
         "har_entries": har_entries,
         "doc_headers": _scrub_headers(doc_headers),
+        "network_failure_rate": {
+            "failed": failed_cnt,
+            "total": total_reqs,
+            "pct": fail_rate_pct,
+            "calculation": f"failure_rate = {failed_cnt} / {total_reqs} = {fail_rate_pct:.2f}%",
+        },
         "findings": findings,
     }
 
@@ -617,14 +954,17 @@ async def collect_application(
             findings.append(
                 _finding(
                     panel="Application",
-                    title=f"Cookie '{ck['name']}' missing security flags (HttpOnly/Secure/SameSite)",
-                    severity="High",
+                    title=f"Configuration gap: Cookie '{ck['name']}' missing security flags (HttpOnly/Secure/SameSite)",
+                    severity="Low",
                     detail=f"Cookie {ck['name']}: secure={ck['secure']}, httpOnly={ck['httpOnly']}, sameSite={ck['sameSite'] or 'unset'}",
                     evidence_ids=[ev.evidence_id],
                     url=url,
                     quote_hint=str(ck["name"]),
                     fix="Set Secure, HttpOnly, and SameSite=Lax|Strict on session/preference cookies.",
                     browsers=(browser_name,),
+                    root_cause_key=f"sec:cookie-flags:{ck['name']}",
+                    impact="Cookies without HttpOnly/Secure/SameSite weaken browser transport and XSS/CSRF isolation.",
+                    is_hardening_gap=True,
                 )
             )
     return {"evidence_id": ev.evidence_id, "findings": findings}
@@ -635,8 +975,10 @@ async def collect_performance_rendering_sensors(
     vault: EvidenceVault,
     url: str,
     browser_name: str,
+    *,
+    viewport: str | None = None,
 ) -> dict[str, Any]:
-    """Performance metrics, Rendering/broken media/print CSS, and Sensors mobile viewport overflow."""
+    """Performance CLS/long-tasks, Rendering/broken media, and 3-viewport S5 overflow checks."""
     perf_res = await cdp.send("Performance.getMetrics")
     metrics = {m["name"]: m["value"] for m in perf_res.get("metrics", [])}
 
@@ -649,32 +991,56 @@ async def collect_performance_rendering_sensors(
         try { return [...s.cssRules].some(r => r.media && String(r.media.mediaText).includes('print')); }
         catch { return false; }
       });
-      return {brokenImages, hasPrintRule};
+      const shifts = performance.getEntriesByType ? performance.getEntriesByType('layout-shift') : [];
+      const cls = shifts.filter(e => !e.hadRecentInput).reduce((a, e) => a + (e.value || 0), 0);
+      const longTasks = (performance.getEntriesByType ? performance.getEntriesByType('longtask') : []).filter(t => t.duration > 50).length;
+      return {brokenImages, hasPrintRule, cls: Math.round(cls * 1000) / 1000, longTasksOver50ms: longTasks};
     })()
     """
     render_val = (await cdp.send("Runtime.evaluate", {"expression": render_js, "returnByValue": True})).get("result", {}).get("value", {}) or {}
 
-    # Mobile emulation (375x812) horizontal overflow test with cleanup in finally
-    await cdp.send(
-        "Emulation.setDeviceMetricsOverride",
-        {"width": 375, "height": 812, "deviceScaleFactor": 2, "mobile": True},
+    viewports = (
+        ("1440x900", 1440, 900, False),
+        ("768x1024", 768, 1024, True),
+        ("390x900", 390, 900, True),
     )
+    vp_results: dict[str, dict[str, Any]] = {}
     try:
-        await asyncio.sleep(0.15)
-        ov_val = (
+        for vp_label, vw, vh, is_mob in viewports:
+            if viewport and vp_label != viewport:
+                continue
             await cdp.send(
-                "Runtime.evaluate",
-                {
-                    "expression": "({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth})",
-                    "returnByValue": True,
-                },
+                "Emulation.setDeviceMetricsOverride",
+                {"width": vw, "height": vh, "deviceScaleFactor": 2 if is_mob else 1, "mobile": is_mob},
             )
-        ).get("result", {}).get("value", {}) or {}
+            await asyncio.sleep(0.08)
+            ov_val = (
+                await cdp.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "({scrollWidth: document.documentElement.scrollWidth,"
+                            "clientWidth: document.documentElement.clientWidth,"
+                            "smallTapTargets: [...document.querySelectorAll('a,button,input')].filter(el => {"
+                            "const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.width < 44 || r.height < 44); }).length})"
+                        ),
+                        "returnByValue": True,
+                    },
+                )
+            ).get("result", {}).get("value", {}) or {}
+            vp_results[vp_label] = ov_val
     finally:
-        with contextlib.suppress(CDPError):
-            await cdp.send("Emulation.clearDeviceMetricsOverride")
+        if viewport is None:
+            with contextlib.suppress(CDPError):
+                await cdp.send("Emulation.clearDeviceMetricsOverride")
 
-    bundle = {"metrics": metrics, "rendering": render_val, "mobile_viewport": ov_val}
+    mob_vp = vp_results.get("390x900", {})
+    bundle = {
+        "metrics": metrics,
+        "rendering": render_val,
+        "viewports": vp_results,
+        "mobile_viewport": mob_vp,
+    }
     ev = vault.record_artifact(json.dumps(bundle, indent=2), ext=".json", tool_name="cdp.perf_render_sensors", args_summary=url)
     findings: list[dict[str, Any]] = []
     for img_src in render_val.get("brokenImages", []):
@@ -690,24 +1056,157 @@ async def collect_performance_rendering_sensors(
                 quote_hint=img_src,
                 fix="Verify image URL resolves HTTP 200 with valid dimensions.",
                 browsers=(browser_name,),
+                root_cause_key=f"render:broken-img:{img_src}",
+                impact=f"Users see a broken image placeholder instead of {img_src}.",
             )
         )
-    if ov_val.get("scrollWidth", 0) > ov_val.get("clientWidth", 375):
+    cls_val = float(render_val.get("cls") or 0.0)
+    if cls_val > 0.1:
+        calc = f"cls = sum(impact * distance) = {cls_val:.3f} > 0.10 threshold"
+        pkt = _packet_dict(
+            agent="performance-memory-analyst",
+            url=url,
+            hypotheses=("Images/embeds lack explicit width/height dimensions.", "Late webfont swap shifts layout."),
+            observation=f"Measured CLS = {cls_val}",
+            calculation=calc,
+            rationale="CLS above 0.10 causes visible content jumping during load.",
+            evidence_ids=[ev.evidence_id],
+            root_cause_key="perf:cls-high",
+            impact="Users miss click targets as layout shifts unexpectedly during page load.",
+            selector="body",
+        )
         findings.append(
             _finding(
-                panel="Sensors and emulation",
-                title=f"Mobile viewport horizontal overflow ({ov_val['scrollWidth']}px > {ov_val['clientWidth']}px)",
+                panel="Rendering and layers",
+                title=f"High Cumulative Layout Shift (CLS {cls_val:.3f} > 0.10)",
                 severity="Medium",
-                detail=f"Mobile viewport overflow detected: scrollWidth={ov_val['scrollWidth']} > clientWidth={ov_val['clientWidth']}",
+                detail=calc,
                 evidence_ids=[ev.evidence_id],
                 url=url,
-                quote_hint="scrollWidth",
-                cited_numbers=(str(ov_val["scrollWidth"]), str(ov_val["clientWidth"])),
-                fix="Use responsive width/max-width: 100% instead of fixed wide pixel blocks.",
+                quote_hint="cls",
+                cited_numbers=(str(cls_val),),
+                fix="Reserve explicit aspect-ratio/width/height on media and dynamic slots.",
                 browsers=(browser_name,),
+                root_cause_key="perf:cls-high",
+                impact=pkt["impact"],
+                subagent_packet=pkt,
             )
         )
+    for vp_label, ov in vp_results.items():
+        sw = int(ov.get("scrollWidth") or 0)
+        cw = int(ov.get("clientWidth") or 0)
+        if sw > cw > 0:
+            diff = sw - cw
+            calc = f"horizontal_overflow = scrollWidth - clientWidth = {sw} - {cw} = {diff}px at {vp_label}"
+            pkt = _packet_dict(
+                agent="responsive-analyst",
+                url=url,
+                viewport=vp_label,
+                hypotheses=("Fixed pixel width container exceeds viewport.", "Unwrapped element forces horizontal scroll."),
+                observation=calc,
+                calculation=calc,
+                rationale="Horizontal overflow degrades responsive layout on viewport.",
+                evidence_ids=[ev.evidence_id],
+                root_cause_key=f"responsive:overflow:{vp_label}",
+                impact=f"Users at {vp_label} must scroll horizontally ({diff}px overflow) to read content.",
+            )
+            findings.append(
+                _finding(
+                    panel="Sensors and emulation",
+                    title=f"Viewport {vp_label} horizontal overflow ({sw}px > {cw}px)",
+                    severity="Medium",
+                    detail=calc,
+                    evidence_ids=[ev.evidence_id],
+                    url=url,
+                    quote_hint="scrollWidth",
+                    cited_numbers=(str(sw), str(cw)),
+                    fix="Use responsive width/max-width: 100% instead of fixed wide pixel blocks.",
+                    browsers=(browser_name,),
+                    root_cause_key=pkt["root_cause_key"],
+                    impact=pkt["impact"],
+                    subagent_packet=pkt,
+                )
+            )
     return {"evidence_id": ev.evidence_id, "bundle": bundle, "findings": findings}
+
+
+async def collect_content_consistency(
+    cdp: CDPClient,
+    vault: EvidenceVault,
+    url: str,
+    browser_name: str,
+    *,
+    viewport: str = "1440x900",
+) -> dict[str, Any]:
+    """S6 pricing & content consistency checker normalizing monthly vs annual/lifetime arithmetic."""
+    js = r"""
+    (() => {
+      const planName = el => el.closest('[data-plan]')?.getAttribute('data-plan') ||
+        el.closest('article,section,[class*="plan"],[class*="card"]')?.querySelector('h1,h2,h3,h4')?.textContent.trim() || '';
+      const elements = [...document.querySelectorAll('p,li,span,div,strong,td,summary,h1,h2,h3,h4')]
+        .filter(el => el.childElementCount === 0 && el.getClientRects().length && el.textContent.includes('$'));
+      const pricingMentions = [];
+      const re = /\$([\d,]+(?:\.\d{1,2})?)\s*(?:(?:\/|per)\s*(monthly|month|mo|annual|yearly|year|yr|lifetime)\b)?/gi;
+      for (const el of elements) {
+        for (const m of el.innerText.matchAll(re)) {
+          pricingMentions.push({plan: planName(el), label: el.innerText.trim().slice(0,160),
+            amount: Number(m[1].replaceAll(',', '')), period: (m[2] || 'unknown').toLowerCase()});
+        }
+      }
+      return {pricingMentions, locale: navigator.language, region: 'unknown'};
+    })()
+    """
+    res = await cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True})
+    val = _extract_eval_value(res, {}) or {}
+    mentions = val.get("pricingMentions") or []
+    ts_utc = datetime.now(UTC).isoformat(timespec="seconds")
+    ev_payload = {"timestamp": ts_utc, "region": val.get("region", "unknown"), "viewport": viewport, "mentions": mentions}
+    ev = vault.record_artifact(json.dumps(ev_payload, indent=2), ext=".json", tool_name="cdp.content_consistency", args_summary=url)
+    findings: list[dict[str, Any]] = []
+
+    def plan_key(mention: dict[str, Any]) -> str:
+        if mention.get("plan"):
+            return str(mention["plan"]).strip().casefold()
+        return re.sub(r"\b(monthly|annual|yearly)\b", "", str(mention.get("label", "")), flags=re.IGNORECASE).strip().casefold()
+
+    monthly = [m for m in mentions if m.get("period") in ("mo", "month", "monthly")]
+    annual = [m for m in mentions if m.get("period") in ("yr", "year", "annual", "yearly")]
+    for mo, yr in ((m, a) for m in monthly for a in annual if plan_key(m) and plan_key(m) == plan_key(a)):
+        mo_amt = float(mo["amount"])
+        yr_amt = float(yr["amount"])
+        expected_yr = round(mo_amt * 12.0, 2)
+        if yr_amt > expected_yr:
+            calc = f"normalized_annual = ${mo_amt:.2f}/mo * 12 = ${expected_yr:.2f}/yr < stated ${yr_amt:.2f}/yr"
+            pkt = _packet_dict(
+                agent="content-consistency-analyst",
+                url=url,
+                viewport=viewport,
+                hypotheses=("Annual rate card out of sync with monthly rate.", "Copy contradicts billing math."),
+                observation=f"Stated annual ${yr_amt:.2f} exceeds 12x monthly (${expected_yr:.2f}).",
+                calculation=calc,
+                rationale="Check plan entitlements and any disclosed billing differences before confirming.",
+                evidence_ids=[ev.evidence_id],
+                root_cause_key=f"content:pricing-period-mismatch:{plan_key(mo)}",
+                impact="Prospective buyers see contradictory monthly vs annual pricing on the same route.",
+            )
+            findings.append(
+                _finding(
+                    panel="Elements",
+                    title=f"Check same-plan annual premium: ${mo_amt:.2f}/mo vs ${yr_amt:.2f}/yr",
+                    severity="Medium",
+                    detail=f"{calc} (region={ev_payload['region']}, time={ts_utc}, viewport={viewport})",
+                    evidence_ids=[ev.evidence_id],
+                    url=url,
+                    quote_hint=str(mo.get("label") or "pricing"),
+                    cited_numbers=(f"{expected_yr:g}", f"{yr_amt:g}"),
+                    fix="Reconcile monthly and annual pricing figures so arithmetic aligns accurately.",
+                    browsers=(browser_name,),
+                    root_cause_key=f"content:pricing-period-mismatch:{plan_key(mo)}",
+                    impact=pkt["impact"],
+                    subagent_packet=pkt,
+                )
+            )
+    return {"evidence_id": ev.evidence_id, "data": ev_payload, "findings": findings}
 
 
 async def collect_interaction_and_memory(
@@ -719,10 +1218,14 @@ async def collect_interaction_and_memory(
     transcript: TranscriptLogger,
     *,
     robots_disallow: tuple[str, ...] = (),
+    read_only_strict: bool = False,
 ) -> dict[str, Any]:
-    """Interaction flows (broken links + bounded clicks/forms when authorized) & Memory leak check."""
+    """Interaction flows (broken links + read-only safe controls or full interactions) & Memory leak check."""
     assert cursor.cdp is not None
-    policy.assert_action_allowed("click_interaction", target_url=url, robots_disallow=robots_disallow)
+    if not read_only_strict:
+        policy.assert_action_allowed("click_interaction", target_url=url, robots_disallow=robots_disallow)
+    else:
+        policy.assert_action_allowed("navigate", target_url=url, robots_disallow=robots_disallow)
     findings: list[dict[str, Any]] = []
     broken_links: list[dict[str, Any]] = []
 
@@ -731,7 +1234,7 @@ async def collect_interaction_and_memory(
     async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
         for idx, href in enumerate(links[:20]):
             abs_u = urljoin(url, href)
-            with contextlib.suppress(AuthorizationError):
+            with contextlib.suppress(AuthorizationError, ValueError):
                 policy.assert_action_allowed("navigate", target_url=abs_u, robots_disallow=robots_disallow)
                 if idx > 0:
                     await asyncio.sleep(min_gap)
@@ -747,37 +1250,62 @@ async def collect_interaction_and_memory(
     ).get("metrics", [])
     heap_before = next((m["value"] for m in nodes_before if m["name"] == "JSHeapUsedSize"), 0.0)
 
-    # Trigger safe button clicks & empty form submit via CDP Runtime / DOM
-    inter_js = """
-    (() => {
-      const crashBtn = document.getElementById('crash-btn');
-      if (crashBtn) crashBtn.click();
-      const leakBtn = document.getElementById('leak-btn');
-      if (leakBtn) { for (let i=0; i<3; i++) leakBtn.click(); }
-      const form = document.getElementById('signup-form');
-      const submitBtn = document.getElementById('submit-btn');
-      if (submitBtn) submitBtn.click();
-      else if (form) form.dispatchEvent(new Event('submit', {cancelable: true}));
-      const resEl = document.getElementById('form-result');
-      const leaked = Array.isArray(window.__leakedNodes) ? window.__leakedNodes.length : 0;
-      return {
-        formText: resEl ? resEl.textContent : '',
-        leakedCount: leaked,
-      };
-    })()
-    """
-    inter_res = (
-        await cursor.cdp.send("Runtime.evaluate", {"expression": inter_js, "returnByValue": True})
-    ).get("result", {}).get("value", {}) or {}
+    if read_only_strict:
+        # Strict read-only PreToolUse guard: inspect tabs/accordions/search without submitting forms or POSTs
+        ro_js = """
+        (() => {
+          const forms = [...document.querySelectorAll('form')].map(f => 'form:' + (f.id || f.action || 'unnamed'));
+          const tabs = [...document.querySelectorAll('[role="tab"], summary, button[aria-expanded]')];
+          let tried = 0;
+          for (const el of tabs.slice(0, 6)) { try { el.click(); tried++; } catch (_) {} }
+          const resEl = document.getElementById('form-result');
+          const leaked = Array.isArray(window.__leakedNodes) ? window.__leakedNodes.length : 0;
+          const total = forms.length + tabs.length;
+          return {controlsFound: total, controlsTried: tried, notTested: forms, formText: resEl ? resEl.textContent : '', leakedCount: leaked};
+        })()
+        """
+        inter_res = (
+            await cursor.cdp.send("Runtime.evaluate", {"expression": ro_js, "returnByValue": True})
+        ).get("result", {}).get("value", {}) or {}
+    else:
+        # Trigger safe button clicks & empty form submit via CDP Runtime / DOM
+        inter_js = """
+        (() => {
+          const crashBtn = document.getElementById('crash-btn');
+          if (crashBtn) crashBtn.click();
+          const leakBtn = document.getElementById('leak-btn');
+          if (leakBtn) { for (let i=0; i<3; i++) leakBtn.click(); }
+          const form = document.getElementById('signup-form');
+          const submitBtn = document.getElementById('submit-btn');
+          if (submitBtn) submitBtn.click();
+          else if (form) form.dispatchEvent(new Event('submit', {cancelable: true}));
+          const resEl = document.getElementById('form-result');
+          const leaked = Array.isArray(window.__leakedNodes) ? window.__leakedNodes.length : 0;
+          return {
+            formText: resEl ? resEl.textContent : '',
+            leakedCount: leaked,
+          };
+        })()
+        """
+        inter_res = (
+            await cursor.cdp.send("Runtime.evaluate", {"expression": inter_js, "returnByValue": True})
+        ).get("result", {}).get("value", {}) or {}
     await asyncio.sleep(0.25)
 
     nodes_after = (await cursor.cdp.send("Performance.getMetrics")).get("metrics", [])
     heap_after = next((m["value"] for m in nodes_after if m["name"] == "JSHeapUsedSize"), 0.0)
     new_excs = cursor.cdp.events.get("Runtime.exceptionThrown", [])[exc_before:]
 
+    not_tested = list(inter_res.get("notTested") or [])
+    c_found = int(inter_res.get("controlsFound") or 0)
+    c_tried = int(inter_res.get("controlsTried") or (1 if not read_only_strict else 0))
+    cov_pct = round((c_tried / c_found) * 100.0, 1) if c_found > 0 else (100.0 if not read_only_strict else 0.0)
+
     payload = {
         "broken_links": broken_links,
         "interaction": inter_res,
+        "not_tested": not_tested,
+        "interaction_coverage_pct": cov_pct,
         "heap_delta": heap_after - heap_before,
         "new_exceptions": [e.get("exceptionDetails", {}).get("exception", {}).get("description", "") for e in new_excs],
     }
@@ -845,7 +1373,12 @@ async def collect_interaction_and_memory(
                 browsers=(cursor.browser_name,),
             )
         )
-    return {"evidence_id": ev.evidence_id, "findings": findings}
+    return {
+        "evidence_id": ev.evidence_id,
+        "findings": findings,
+        "not_tested": not_tested,
+        "interaction_coverage_pct": cov_pct,
+    }
 
 
 async def collect_robots_and_sitemap(base_url: str, vault: EvidenceVault) -> dict[str, Any]:

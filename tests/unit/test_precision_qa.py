@@ -187,3 +187,88 @@ def test_severity_r6_configuration_gap_and_quality_gate_80pct() -> None:
         retracted_count=0,
     )
     assert passing["passed"] is True
+
+def test_precision_api_sync_retries_without_disclosing_audit_secrets(monkeypatch) -> None:
+    import base64
+    import json
+    import zlib
+
+    import httpx
+
+    from bugarena.audit.ledger import AuditApiSync
+
+    requests = []
+
+    def handle(req):
+        requests.append(req)
+        assert req.url.host == "api.example"
+        assert req.headers["Authorization"] == "Bearer fixturesecret"
+        assert b"fixturesecret" not in req.content
+        if req.url.path.endswith("/learned-rules") and req.method == "GET":
+            return httpx.Response(200, json={"rules": [{"pattern": "p", "not_a_bug": "n", "how_to_recognize": "h"}]})
+        if req.url.path.endswith("/runs"):
+            if sum(r.url.path.endswith("/runs") for r in requests) == 1:
+                raise httpx.ReadTimeout("test timeout")
+            return httpx.Response(201, json={"run_id": "remote-1"})
+        if req.url.path.endswith("/ledger"):
+            return httpx.Response(200, json={"count": 1})
+        return httpx.Response(204)
+
+    client_type = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setenv("USER_API_BASE_URL", "https://api.example/v1/")
+    monkeypatch.setenv("USER_API_KEY_ENV", "TEST_AUDIT_TOKEN")
+    monkeypatch.setenv("TEST_AUDIT_TOKEN", "fixturesecret")
+    sync = AuditApiSync("https://site.example/", "local-1")
+    rules = sync.start()
+    assert rules[0]["pattern"] == "p"
+    assert requests[1].headers["Idempotency-Key"] == requests[2].headers["Idempotency-Key"]
+    sync.candidate({"observation": "fixturesecret and reader@example.org", "cookie": "sessionvalue",
+                    "url": "https://name:password@site.example/page?key=private#fragment"})
+    packet = json.loads(requests[-1].content)
+    assert packet == {"observation": "[REDACTED] and [REDACTED_EMAIL]",
+                      "cookie": "[REDACTED]", "url": "https://site.example/page"}
+    def chunk(kind, body):
+        return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes.fromhex("00000001000000010802000000"))
+           + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00")) + chunk(b"IEND", b""))
+    private_image = png[:-12] + chunk(b"tEXt", b"email\x00reader@example.org") + png[-12:] + b"fixturesecret"
+    sync.evidence({"screenshot": private_image, "authorization": "secret"})
+    assert base64.b64decode(json.loads(requests[-1].content)["screenshot_base64"]) == png
+    sync.status({"status": "CONFIRMED"})
+    assert requests[-1].method == "PATCH"
+    sync.save_rules(rules)
+    assert requests[-1].method == "PUT"
+    assert sync.ledger() == {"count": 1}
+    assert not sync.limit
+    count = len(requests)
+    sync.evidence({"screenshot": b"unrelated local file"})
+    assert len(requests) == count and "invalid screenshot" in sync.limit
+
+
+def test_precision_api_rejects_target_and_redirects(monkeypatch) -> None:
+    import httpx
+
+    from bugarena.audit.ledger import AuditApiSync
+
+    destinations = []
+
+    def redirect(request):
+        destinations.append(str(request.url))
+        return httpx.Response(307, headers={"Location": "https://site.example/evil"})
+
+    client_type = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(redirect), **kw))
+    monkeypatch.setenv("USER_API_KEY_ENV", "TEST_AUDIT_TOKEN")
+    monkeypatch.setenv("TEST_AUDIT_TOKEN", "test-token")
+    for invalid in ("https://SITE.EXAMPLE.:443", "http://api.example", "https://u:p@api.example"):
+        monkeypatch.setenv("USER_API_BASE_URL", invalid)
+        sync = AuditApiSync("https://site.example", "local")
+        assert sync.start() == [] and "API sync failed" in sync.limit
+    assert not destinations
+    monkeypatch.setenv("USER_API_BASE_URL", "https://api.example")
+    sync = AuditApiSync("https://site.example", "local")
+    assert sync.start() == [] and "API sync failed" in sync.limit
+    sync.save_rules([])
+    assert destinations == ["https://api.example/learned-rules"] * 2

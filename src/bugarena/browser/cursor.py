@@ -290,6 +290,7 @@ class BrowserCursor:
         watch_mode: str | None = None,
         window_bounds: dict[str, int] | None = None,
         dedicated_profile: Path | None = None,
+        mediated_network: bool = False,
         timeout_seconds: float = 12.0,
     ) -> BrowserCursor:
         """Launch Chromium on 127.0.0.1 ephemeral port with isolated temp --user-data-dir."""
@@ -320,6 +321,15 @@ class BrowserCursor:
             headless=effective_headless,
             window_bounds=window_bounds,
         )
+        if mediated_network:
+            # CDP supplies approved responses. Other targets (workers, popups, WebSockets)
+            # have no direct route to the site or to loopback services.
+            cli_flags[:0] = [
+                "--proxy-server=http://127.0.0.1:0", "--proxy-bypass-list=<-loopback>",
+                "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-quic",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--disable-component-update", "--disable-domain-reliability",
+            ]
         args = [executable, *cli_flags]
 
         stderr_log = profile_dir / "browser_stderr.log"

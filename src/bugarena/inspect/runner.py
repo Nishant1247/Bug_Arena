@@ -6,16 +6,24 @@ import asyncio
 import base64
 import contextlib
 import json
+import re
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Any
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+
+import httpx
 
 from bugarena.browser.cdp import CDPError
 from bugarena.browser.cursor import AccessPolicy, AuthorizationError, BrowserCursor
 from bugarena.inspect.collectors import (
     collect_application,
     collect_console_and_issues,
+    collect_content_consistency,
     collect_elements,
     collect_interaction_and_memory,
+    collect_keyboard_a11y,
     collect_network_and_security,
     collect_performance_rendering_sensors,
     collect_robots_and_sitemap,
@@ -35,6 +43,337 @@ from bugarena.watch.windows import is_window_minimized
 
 class _StopRunSignal(Exception):
     """Internal control-flow signal raised when Watch Mode RunController stops mid-run."""
+
+
+_ACTION_PATH = re.compile(
+    r"(?:^|[/_.-])(?:logout|signout|unsubscribe|delete|remove|checkout|purchase|buy|"
+    r"download|payment|submit|signup|register|reset|confirm|activate|redeem)(?:$|[/_.-])", re.IGNORECASE,
+)
+_PRECISION_VIEWPORTS = {"1440x900": (1440, 900), "768x1024": (768, 1024), "390x900": (390, 900)}
+
+
+def _precision_url_allowed(policy: AccessPolicy, url: str, paths: tuple[str, ...]) -> bool:
+    try:
+        policy.assert_action_allowed("navigate", target_url=url)
+        parts = urlsplit(url)
+        path = unquote(parts.path or "/")
+        return (
+            parts.hostname == urlsplit(policy.allowed_origin).hostname
+            and not parts.query and not parts.fragment and not parts.username and not parts.password
+            and not any(c in path for c in ("\\", "%", ";", "\x00", "?"))
+            and not any(segment in (".", "..") for segment in path.split("/"))
+            and not _ACTION_PATH.search(path)
+            and any(p == "/" or path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in paths if p)
+        )
+    except (ValueError, AuthorizationError):
+        return False
+
+
+class _PrecisionTransport:
+    """Serve Chrome only public documents and static assets approved by the audit policy."""
+
+    def __init__(self, client: httpx.AsyncClient, policy: AccessPolicy, url: str, paths: tuple[str, ...]):
+        self.client = client
+        self.policy = policy
+        self.url = url
+        self.paths = paths
+        self.robots = RobotFileParser()
+        self.blocked: set[str] = set()
+        self.lock = asyncio.Lock()
+        self.next_request = 0.0
+        self.document_requests = 0
+        self.asset_count = 0
+        self.interacting = False
+
+    async def get(self, url: str) -> tuple[int, httpx.Headers, bytes]:
+        # Never forward browser headers, cookies or credentials, including Set-Cookie
+        # values an earlier response may have added to the httpx client's cookie jar.
+        async with self.lock:
+            loop = asyncio.get_running_loop()
+            await asyncio.sleep(max(0.0, self.next_request - loop.time()))
+            self.next_request = loop.time() + 1.0 / self.policy.max_rps
+        request = httpx.Request("GET", url, headers={"User-Agent": "BugArena-QA", "Accept-Encoding": "identity"})
+        res = await self.client.send(request, stream=True, follow_redirects=False)
+        try:
+            buf = bytearray()
+            async for chunk in res.aiter_raw():
+                buf.extend(chunk)
+                if len(buf) > 8 * 1024 * 1024:
+                    raise ValueError("Resource exceeded audit capture limit")
+            return res.status_code, res.headers, bytes(buf)
+        finally:
+            await res.aclose()
+
+    async def load_robots(self) -> None:
+        if not self.policy.respect_robots_txt:
+            self.robots.allow_all = True
+            return
+        status, headers, data = await self.get(urljoin(self.policy.allowed_origin, "/robots.txt"))
+        if status in (404, 410):
+            self.robots.allow_all = True
+        elif status == 200 and headers.get("content-encoding", "identity") == "identity":
+            self.robots.parse(data.decode("utf-8", errors="replace").splitlines())
+        else:
+            raise AuthorizationError("Could not establish robots.txt permissions for precision audit")
+
+    def allows(self, url: str) -> bool:
+        return _precision_url_allowed(self.policy, url, self.paths) and self.robots.can_fetch("BugArena-QA", url)
+
+    async def fulfill(self, cdp: Any, event: dict[str, Any]) -> None:
+        rid = event["requestId"]
+        request = event["request"]
+        url = request["url"]
+        kind = event.get("resourceType")
+        is_doc = kind == "Document" and url == self.url and self.document_requests == 0
+        is_asset = kind in {"Image", "Stylesheet", "Script", "Font", "Media"} and bool(
+            re.search(r"\.(?:png|jpe?g|svg|gif|webp|avif|ico|css|m?js|woff2?|ttf|mp[34]|webm)$", url, re.IGNORECASE)
+        )
+        if (self.interacting or request["method"] != "GET" or request.get("hasPostData") or request.get("postData")
+                or not (is_doc or is_asset) or not self.allows(url) or self.asset_count >= 125):
+            self.blocked.add(f"{request['method']} {kind} blocked by read-only scope")
+            await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+            return
+        self.document_requests += int(is_doc)
+        self.asset_count += int(is_asset)
+        try:
+            status, headers, data = await self.get(url)
+            if 300 <= status < 400 or "attachment" in headers.get("content-disposition", "").lower():
+                raise ValueError("Redirect or download blocked")
+            clean_headers = [{"name": k, "value": v} for k, v in headers.multi_items()
+                             if k.lower() not in {"connection", "transfer-encoding", "alt-svc", "set-cookie",
+                                                  "report-to", "nel", "link", "refresh", "speculation-rules"}]
+            await cdp.send("Fetch.fulfillRequest", {"requestId": rid, "responseCode": status,
+                           "responseHeaders": clean_headers, "body": base64.b64encode(data).decode("ascii")})
+        except (ValueError, httpx.HTTPError):
+            self.blocked.add(f"{kind} could not be served within the read-only scope")
+            await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+
+
+async def observe_precision_route(
+    *, executable: str, policy: AccessPolicy, vault: EvidenceVault, url: str, viewport: str,
+    check: str = "all", scope_paths: tuple[str, ...] = ("/",), calibrate: bool = False,
+) -> dict[str, Any]:
+    """Collect one isolated page observation. All remote I/O goes through guarded public GETs."""
+    if viewport not in _PRECISION_VIEWPORTS or check not in {"all", *(f"S{i}" for i in range(1, 10))}:
+        raise ValueError("Unsupported precision check or viewport")
+    if not _precision_url_allowed(policy, url, scope_paths):
+        raise AuthorizationError("Route outside the read-only scope")
+    async with httpx.AsyncClient(trust_env=False, timeout=6.0) as client:
+        transport = _PrecisionTransport(client, policy, url, scope_paths)
+        await transport.load_robots()
+        if not transport.allows(url):
+            raise AuthorizationError("Route blocked by robots.txt")
+        cursor = await BrowserCursor.launch(browser_name="chrome", executable=executable,
+                                            headless=True, mediated_network=True)
+        try:
+            cdp = cursor.cdp
+            assert cdp is not None
+            cdp.on_event("Fetch.requestPaused", lambda evt: transport.fulfill(cdp, evt), store=False)
+            await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+            await cdp.send("Network.setBypassServiceWorker", {"bypass": True})
+            await cdp.send("Browser.setDownloadBehavior", {"behavior": "deny"})
+            domain_limits = await enable_base_domains(cdp)
+            width, height = _PRECISION_VIEWPORTS[viewport]
+            await cdp.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height,
+                           "deviceScaleFactor": 1, "mobile": width < 1000})
+            await cursor.navigate(url, policy=policy, readiness_timeout=70.0)
+            if not transport.document_requests:
+                raise RuntimeError("No document response was observed through the guarded transport")
+            return await _precision_snapshot(cursor, vault, transport, viewport, check, calibrate, domain_limits)
+        finally:
+            await cursor.close()
+
+
+async def _precision_snapshot(
+    cursor: BrowserCursor, vault: EvidenceVault, transport: _PrecisionTransport, viewport: str,
+    check: str, calibrate: bool, domain_limits: list[dict[str, str]],
+) -> dict[str, Any]:
+    cdp = cursor.cdp
+    assert cdp is not None
+    url = transport.url
+    limits = [item["domain"] + " unavailable" for item in domain_limits]
+    refs: list[str] = []
+    results: list[dict[str, Any]] = []
+    independent: list[dict[str, Any]] = []
+    calibration: dict[str, Any] = {}
+
+    async def evaluate(js: str) -> Any:
+        result = await cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True})
+        if "exceptionDetails" in result:
+            raise CDPError("Precision observation failed in the page")
+        return result["result"].get("value")
+
+    def record(data: Any, tool: str) -> str:
+        ev = vault.record_artifact(json.dumps(data, ensure_ascii=False), ext=".json",
+                                   tool_name=tool, args_summary=url)
+        refs.append(ev.evidence_id)
+        return ev.evidence_id
+
+    network = collect_network_and_security(cdp, vault, url, "chrome")
+    console = collect_console_and_issues(cdp, vault, url, "chrome")
+    async def capture() -> str:
+        png = await cdp.send("Page.captureScreenshot", {"format": "png"})
+        image = vault.record_artifact(base64.b64decode(png["data"], validate=True), ext=".png",
+                                      tool_name="cdp.captureScreenshot_raw", args_summary=f"{url} {viewport}",
+                                      mime_type="image/png", is_binary=True)
+        refs.append(image.evidence_id)
+        return image.evidence_id
+
+    page_image = await capture()
+    refs.extend([network["evidence_id"], console["evidence_id"]])
+    if check in {"all", "S2", "S8"}:
+        results.append(network)
+    if check in {"all", "S3"}:
+        results.append(console)
+    if check in {"all", "S4"}:
+        dom = await collect_elements(cdp, vault, url, "chrome")
+        results.append(dom)
+        # Tie AX and DOM to the very same control. A different unnamed node is
+        # insufficient evidence for the candidate that DOM flagged.
+        missing_ids = {item["id"] for item in dom["data"]["unlabeledInputs"] if item.get("id")}
+        ax = await cdp.send("Accessibility.getFullAXTree")
+        for node in ax.get("nodes", ()):
+            if node.get("ignored") or node.get("name", {}).get("value") or node.get("role", {}).get("value") not in (
+                    "textbox", "combobox", "spinbutton", "checkbox", "radio", "listbox", "searchbox", "slider"):
+                continue
+            backend = node.get("backendDOMNodeId")
+            if not backend:
+                continue
+            described = (await cdp.send("DOM.describeNode", {"backendNodeId": backend}))["node"]
+            attrs = described.get("attributes", [])
+            input_id = dict(zip(attrs[::2], attrs[1::2], strict=True)).get("id")
+            if input_id not in missing_ids:
+                continue
+            data = {"id": input_id, "role": node["role"]["value"], "accessible_name": "", "backendDOMNodeId": backend}
+            ref = record(data, "cdp.accessibility_unnamed_control")
+            independent.append({"root_cause_key": "dom:input-missing-label", "method": "Accessibility.getFullAXTree",
+                                "observed": data, "evidence_ref": ref})
+            break
+    if check in {"all", "S5", "S9"}:
+        perf = await collect_performance_rendering_sensors(cdp, vault, url, "chrome", viewport=viewport)
+        results.append(perf)
+        metrics = await cdp.send("Page.getLayoutMetrics")
+        layout = metrics.get("cssLayoutViewport", {})
+        extent = metrics.get("cssContentSize", {})
+        if extent.get("width", 0) > layout.get("clientWidth", 0) > 0:
+            data = {"content_width": extent["width"], "visible_width": layout["clientWidth"]}
+            independent.append({"root_cause_key": f"responsive:overflow:{viewport}",
+                                "method": "Page.getLayoutMetrics", "observed": data,
+                                "evidence_ref": record(data, "cdp.precision_layout")})
+    if check in {"all", "S6"}:
+        content = await collect_content_consistency(cdp, vault, url, "chrome", viewport=viewport)
+        results.append(content)
+        if urlsplit(url).path.rstrip("/") == "/unlimited":
+            calibration["C5"] = {"status": "observed", "observed": content["data"],
+                                 "evidence_refs": [page_image, content["evidence_id"]]}
+    links = await evaluate("[...document.links].filter(a=>!a.hasAttribute('download')).map(a=>a.href)")
+    links = list(dict.fromkeys(urldefrag(link).url for link in links if transport.allows(urldefrag(link).url)))
+    if calibrate:
+        def calibration_result(code: str, status: str, observation: Any, ref: str) -> None:
+            calibration[code] = {"status": status, "observed": observation, "evidence_refs": [page_image, ref]}
+
+        calibration_result("C2", "not tested", "External CDN blocked by same-origin policy.", network["evidence_id"])
+        trace = urljoin(url, "/cdn-cgi/trace")
+        if transport.allows(trace):
+            try:
+                status, headers, _ = await transport.get(trace)
+                data = {"url": trace, "status": status, "content_type": headers.get("content-type", "")}
+                calibration_result("C3", "pass" if status == 404 else "fail", data, record(data, "http.calibration"))
+            except (ValueError, httpx.HTTPError):
+                limits.append("C3 request did not complete")
+        header_names = ("content-security-policy", "x-frame-options", "referrer-policy")
+        presence = {name: name in network["doc_headers"] for name in header_names}
+        calibration_result("C4", "fail" if any(presence.values()) else "pass", presence, network["evidence_id"])
+    controls_found = controls_tried = 0
+    if check in {"all", "S1", "S7"}:
+        transport.interacting = True
+        controls_found = int(await evaluate(
+            "document.querySelectorAll('a[href],button,input,textarea,select,summary,[role=tab]').length"))
+        # Use a visible, already-open dialog or its explicit same-document opener.
+        # Never activate submit buttons, arbitrary links or speculative controls.
+        scoped = await evaluate("""
+            (() => {
+              const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility==='visible';
+              const dialog = [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true],[id*=overlay]')]
+                .find(el=>visible(el) && el.id);
+              const opener = [...document.querySelectorAll('button[type=button][aria-controls]')].find(el=>{
+                const target=document.getElementById(el.getAttribute('aria-controls'));
+                return visible(el) && !el.form && !el.disabled && target && !visible(target) &&
+                  (el.getAttribute('aria-haspopup')==='dialog' || /search.*overlay|overlay.*search/i.test(target.id));
+              });
+              if(dialog) return {id:dialog.id,opened:false};
+              if(!opener) return null;
+              opener.click();
+              return {id:opener.getAttribute('aria-controls'),opened:true};
+            })()""")
+        async def capture_action() -> str:
+            shot = await capture()
+            refs.extend((collect_network_and_security(cdp, vault, url, "chrome")["evidence_id"],
+                         collect_console_and_issues(cdp, vault, url, "chrome")["evidence_id"]))
+            return shot
+
+        if scoped and scoped.get("opened"):
+            controls_tried += 1
+            await capture_action()
+        if scoped:
+            overlay_id = json.dumps(scoped["id"])
+            focus_js = (
+                "(()=>{const d=document.getElementById("+overlay_id+"),e=document.activeElement;"
+                "return {open:!!d?.getClientRects().length,inside:!!d?.contains(e),"
+                "role:d?.getAttribute('role')||(d?.tagName==='DIALOG'?'dialog':''),node:e?.outerHTML.slice(0,180)};})()"
+            )
+            samples = [await evaluate(focus_js)]
+            tab_image = page_image
+            for _ in range(min(controls_found + 1, 12)):
+                if not samples[-1]["open"]:
+                    break
+                for t in ("keyDown", "keyUp"):
+                    await cdp.send("Input.dispatchKeyEvent", {"type": t, "key": "Tab", "code": "Tab",
+                                   "windowsVirtualKeyCode": 9, "nativeVirtualKeyCode": 9})
+                tab_image = await capture_action()
+                samples.append(await evaluate(focus_js))
+                if samples[-2]["inside"] and samples[-1]["open"] and not samples[-1]["inside"]:
+                    break
+            escape_count = sum(a["inside"] and b["open"] and not b["inside"] for a, b in pairwise(samples))
+            ref = record(samples, "cdp.keyboard_focus_trace")
+            if calibrate:
+                reproduced = escape_count and samples[-1]["role"] not in {"dialog", "alertdialog"}
+                calibration["C1"] = {"status": "pass" if reproduced else "fail", "observed": {
+                    "tested_overlay": scoped["id"], "escaping_stops": escape_count, "role": samples[-1]["role"]},
+                    "evidence_refs": [tab_image, ref]}
+            if escape_count:
+                key = "keyboard-overlay:" + scoped["id"]
+                observed = f"Tab moved focus out of visible overlay {scoped['id']}"
+                packet = {
+                    "agent": "keyboard-a11y-analyst", "route": urlsplit(url).path or "/", "viewport": viewport,
+                    "verdict": "LEAD", "hypotheses": ["Modal focus trap is absent.", "Overlay is nonmodal."],
+                    "observation": observed, "calculation": f"escaping transitions = {escape_count}/{len(samples)-1}",
+                    "rationale": "Verify modal semantics and inspect the recorded background focus target.",
+                    "evidence_refs": [tab_image, ref], "root_cause_key": key, "confidence": 0.75,
+                    "impact": "Keyboard users can move focus into controls behind the open overlay.",
+                    "steps": [f"Open {scoped['id']}", "Press Tab through the open overlay"],
+                    "expected": "Focus stays in a modal until dismissal.", "observed": observed,
+                    "affected_locations": [f"{url} ({viewport}) #{scoped['id']}"],
+                    "suggested_fix": "Restore focus containment while the modal is open.",
+                }
+                results.append({"evidence_id": ref, "findings": [{
+                    "title": observed, "root_cause_key": key, "subagent_packet": packet,
+                    "evidence_refs": [tab_image, ref], "severity": "Medium"}]})
+        limits.append("Forms, arbitrary button handlers, linked downloads and unexercised controls")
+    findings = []
+    for result in results:
+        refs.append(result["evidence_id"])
+        for finding in result["findings"]:
+            pkt = finding.get("subagent_packet")
+            if pkt and not finding.get("is_hardening_gap"):
+                pkt["evidence_refs"] = list(dict.fromkeys([*pkt["evidence_refs"], page_image]))
+                pkt["viewport"] = viewport
+                findings.append(finding)
+    if cdp.handler_errors:
+        raise RuntimeError("Chrome request interception failed")
+    return {"findings": findings, "evidence_refs": list(dict.fromkeys(refs)), "links": links,
+            "independent_checks": independent, "calibration": calibration, "not_tested": sorted(set(limits) | transport.blocked),
+            "controls_found": controls_found, "controls_tried": controls_tried}
 
 
 def collect_cross_browser_diff(
@@ -203,6 +542,7 @@ async def run_full_site_inspection(
     require_non_blank: bool = False,
     narration_fn: Callable[[str], Any] | None = None,
     current_steps: dict[str, str] | None = None,
+    read_only_strict: bool = False,
 ) -> dict[str, Any]:
     """Run all requested DevTools panels across the target URL, storing evidence only via EvidenceVault."""
     assert cursor.cdp is not None
@@ -298,6 +638,9 @@ async def run_full_site_inspection(
     screenshots: dict[str, Any] = {}
     src_res: dict[str, Any] = {"source_maps": {}, "source_map_contents": {}}
     lh_scores: dict[str, Any] = {}
+    not_tested: list[str] = []
+    interaction_coverage_pct = 0.0
+    network_failure_rate: dict[str, Any] = {}
     stopped = False
 
     try:
@@ -355,14 +698,17 @@ async def run_full_site_inspection(
             result_bytes=json.dumps({"meta": meta_res["evidence_id"], "domain_failures": domain_failures, **screenshots}),
         )
 
-        # Elements (paint-dependent for layout bounding rects & alt/contrast checks)
+        # Elements + S1 keyboard a11y + S6 content consistency (paint-dependent)
         run_el, el_step, el_reason = await _gate_step("Elements", panel="Elements", paint_dependent=True)
         elem_data: dict[str, Any] = {}
         if run_el:
             elem_res = await collect_elements(cursor.cdp, vault, url, cursor.browser_name)
+            kbd_res = await collect_keyboard_a11y(cursor.cdp, vault, url, cursor.browser_name)
+            cnt_res = await collect_content_consistency(cursor.cdp, vault, url, cursor.browser_name)
             elem_data = elem_res["data"]
-            all_findings.extend(elem_res["findings"])
-            matrix.mark_panel("Elements", covered=True, evidence_ids=(elem_res["evidence_id"],), findings_count=len(elem_res["findings"]))
+            el_combined = [*elem_res["findings"], *kbd_res["findings"], *cnt_res["findings"]]
+            all_findings.extend(el_combined)
+            matrix.mark_panel("Elements", covered=True, evidence_ids=(elem_res["evidence_id"],), findings_count=len(el_combined))
             _finish_step(el_step)
         else:
             matrix.mark_panel(
@@ -407,6 +753,7 @@ async def run_full_site_inspection(
         run_sec, sec_step, sec_reason = await _gate_step("Security", panel="Security")
         if run_net or run_sec:
             net_res = collect_network_and_security(cursor.cdp, vault, url, cursor.browser_name)
+            network_failure_rate = dict(net_res.get("network_failure_rate") or {})
             net_findings = [f for f in net_res["findings"] if f["panel"] == "Network"]
             sec_findings = [f for f in net_res["findings"] if f["panel"] == "Security"]
             if run_net:
@@ -471,7 +818,10 @@ async def run_full_site_inspection(
                     elem_data.get("links", []),
                     transcript,
                     robots_disallow=robots_disallow,
+                    read_only_strict=read_only_strict,
                 )
+                not_tested.extend(inter_res.get("not_tested") or [])
+                interaction_coverage_pct = float(inter_res.get("interaction_coverage_pct", 0.0))
                 int_findings = [f for f in inter_res["findings"] if f["panel"] == "Interaction flows"]
                 mem_findings = [f for f in inter_res["findings"] if f["panel"] == "Memory"]
                 if run_int:
@@ -483,6 +833,7 @@ async def run_full_site_inspection(
                     matrix.mark_panel("Memory", covered=True, evidence_ids=(inter_res["evidence_id"],), findings_count=len(mem_findings))
                     _finish_step(mem_step)
             except AuthorizationError as err:
+                not_tested.append(f"interaction/memory blocked: {err}")
                 if run_int:
                     matrix.mark_panel("Interaction flows", covered=False, reason=str(err))
                 if run_mem:
@@ -521,5 +872,8 @@ async def run_full_site_inspection(
         "source_map_contents": src_res.get("source_map_contents", {}),
         "screenshots": screenshots,
         "lighthouse_scores": lh_scores,
+        "not_tested": not_tested,
+        "interaction_coverage_pct": interaction_coverage_pct,
+        "network_failure_rate": network_failure_rate,
         "coverage": matrix.summary(),
     }
