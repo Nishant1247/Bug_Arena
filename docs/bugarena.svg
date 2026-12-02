@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" width="1000" height="300" role="img" aria-labelledby="title">
+<title id="title">BugArena MCP — a magnifying glass tracks a wandering beetle</title>
+<style>
+@media (prefers-reduced-motion: no-preference) {
+  #beetle { animation: wander 4s ease-in-out infinite }
+  #lens { animation: track 4s ease-in-out infinite }
+  #trail { animation: march 4s linear infinite }
+}
+@keyframes wander { 50% { transform: translate(19px,-10px) } }
+@keyframes track { 60% { transform: translate(14px,-8px) } }
+@keyframes march { to { stroke-dashoffset: -72 } }
+</style>
+<defs>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1.4" fill="#424962"/>
+  </pattern>
+  <path id="spark" d="M0 -18 Q3 -3 15 0 Q3 2 0 18 Q-3 3 -15 0 Q-3 -2 0 -18Z"/>
+</defs>
+<rect width="1000" height="300" rx="26" fill="#191e37"/>
+<rect width="1000" height="300" rx="26" fill="url(#dots)"/>
+<g font-family="Arial, sans-serif" font-weight="bold">
+  <rect x="53" y="42" width="91" height="34" rx="17" fill="#b6a7ff"/>
+  <text x="99" y="66" text-anchor="middle" font-size="21" letter-spacing="2" fill="#191e37">MCP</text>
+  <text x="47" y="174" font-size="106" letter-spacing="-5" fill="#fff9e8">Bug<tspan fill="#80efd1">Arena</tspan></text>
+  <text x="54" y="249" font-size="29" fill="#fff9e8">Reproduce bugs. Test fixes.</text>
+</g>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path stroke="#80efd1" stroke-width="5" d="M255 193 Q373 179 491 191 L427 196"/>
+  <path id="trail" stroke="#b6a7ff" stroke-width="4" stroke-dasharray="7 11" d="M476 246 C587 287 659 199 605 189 S610 270 704 166"/>
+  <g fill="#ffdc72">
+    <use href="#spark" x="602" y="91"/>
+    <use href="#spark" x="903" y="77"/>
+    <use href="#spark" x="695" y="251"/>
+  </g>
+  <path stroke="#ff947f" stroke-width="5" d="M639 66 l-17 -15 M650 57 l-5 -18 M906 170 l21 -9 M912 182 l14 4"/>
+  <g id="lens" stroke="#10142a" stroke-width="6">
+    <g transform="translate(761 133) rotate(-50)">
+      <rect x="-15" y="88" width="30" height="43" fill="#fff9e8"/>
+      <rect x="-22" y="116" width="44" height="87" rx="16" fill="#b6a7ff"/>
+      <path d="M-10 134 v47" stroke="#e4deff"/>
+    </g>
+    <circle cx="761" cy="133" r="101" fill="#80efd1"/>
+    <circle cx="761" cy="133" r="84" fill="#fff9e8"/>
+    <path d="M684 85 Q701 56 736 45" stroke="#fff"/>
+  </g>
+  <g id="beetle">
+    <g transform="translate(756 140) rotate(33)" stroke="#191e37" stroke-width="5">
+      <path d="M-24 -10 l-16 -12 -7 4 M-27 4 l-18 1 -4 7 M-24 17 l-12 14 1 7 M24 -10 l16 -12 7 4 M27 4 l18 1 4 7 M24 17 l12 14 -1 7 M-10 -33 l-10 -19 M10 -33 l10 -19"/>
+      <ellipse rx="30" ry="37" cy="5" fill="#ff826f"/>
+      <path d="M0 -12 V41"/>
+      <g fill="#191e37">
+        <circle cx="-20" cy="-52" r="2"/><circle cx="20" cy="-52" r="2"/>
+        <circle cx="-15" cy="4" r="3"/><circle cx="15" cy="4" r="3"/>
+        <circle cx="-12" cy="22" r="2"/><circle cx="12" cy="22" r="2"/>
+        <ellipse cy="-24" rx="24" ry="16"/>
+      </g>
+      <path stroke="#fff" d="M-9 -28 v5 M9 -28 v5"/>
+    </g>
+  </g>
+</g>
+</svg>

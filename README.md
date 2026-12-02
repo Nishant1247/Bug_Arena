@@ -1,12 +1,21 @@
 # BugArena MCP
 
-BugArena is a local Model Context Protocol (MCP) server for comparing Python fixes, auditing repositories, and checking websites you have permission to inspect. It runs over stdio and exposes **38 tools**. You can supply patches and run offline repository audits without a model API key.
+![BugArena MCP. A mint magnifying glass follows a coral beetle across a dotted notebook page.](docs/bugarena.svg)
 
-[Quickstart](#quickstart) · [Python repairs](#compare-python-fixes) · [Website QA](#audit-a-website) · [Tool index](#mcp-tools) · [Contributing](CONTRIBUTING.md)
+**[Quickstart](#quickstart) &nbsp; / &nbsp; [Website QA](#audit-a-website) &nbsp; / &nbsp; [38 MCP tools](#mcp-tools) &nbsp; / &nbsp; [Contributing](CONTRIBUTING.md)**
+
+BugArena is a local Model Context Protocol (MCP) server. Connect it to your client to investigate a Python traceback, compare patches against tests, or check a website you have permission to inspect.
+
+| Start with | Choose a workflow | Get back |
+| --- | --- | --- |
+| A traceback and candidate patches | [Compare Python fixes](#compare-python-fixes) | A failing test, ranked fixes and a winning diff if a patch qualifies |
+| A local repository | [Run a read-only audit](#try-a-repository-audit) | Findings grouped by verification status and a record of areas examined |
+| An authorized URL | [Run Chrome precision QA](#read-only-qa-in-chrome) | Reproduction evidence, intermittent findings and a report with coverage limits |
+| A browser session you want to follow | [Use Watch Mode](#multi-browser-inspection-and-watch-mode) | A local dashboard with pause, step and plan controls |
 
 ## Quickstart
 
-You need Python 3.11+, Git, and an MCP client that can start a local stdio server. Clone this repository using GitHub's **Code → Clone** command, then open a terminal in its root. For the tool set documented here, run `git switch upgrade/bugarena-agents` before installing.
+Install **Python 3.11+** and **Git**. Use GitHub's **Code** menu to clone the repository on `main`, then open a terminal in its root. Your MCP client must support local stdio servers. Manual patch evaluation and offline repository audits need no API key.
 
 <details open>
 <summary><strong>Windows / PowerShell</strong></summary>
@@ -99,6 +108,17 @@ Run `session_prepare`, then `session_confirm` to record the authorized URL, scop
 
 ### Read-only QA in Chrome
 
+The [Precision QA skill](.agents/skills/precision-qa-auditor/SKILL.md) checks desktop, tablet and mobile layouts and keeps a local record of the evidence.
+
+| Strict verification result | How to interpret it |
+| --- | --- |
+| 3 of 3 isolated reproductions plus a separate deterministic check | Confirmed |
+| 2 of 3 reproductions plus the same check | Intermittent, reported separately at low severity |
+
+The report requires a completed run, an intact evidence chain and a passing **80% precision gate**. The gate uses `confirmed / (confirmed + retracted)`. It cannot tell you how many defects the audit missed.
+
+Optional model review is off by default. Setting `BUGARENA_PRECISION_BRAIN=1` sends scrubbed candidate summaries to a configured provider for advice. The model cannot confirm findings or control the browser.
+
 Grant access to Chrome. Call `site_audit_start` with the exact URL from the confirmed session. Example tool arguments are shown below.
 
 ```json
@@ -111,7 +131,7 @@ Grant access to Chrome. Call `site_audit_start` with the exact URL from the conf
 }
 ```
 
-The first call processes one route. Choose `strict`, `standard` or `minimal` at the start. The profile and iteration cap stay fixed for the run.
+The first call processes one route. Choose `strict`, `standard` or `minimal` at the start. The profile and iteration cap (1 to 60) stay fixed for the run.
 
 1. Check `site_audit_status`. While `completed` is false, advance with `site_audit_round`.
 2. Review `quality_gate.passed` and the evidence for each finding. Completion alone does not establish that the findings met the quality threshold.
