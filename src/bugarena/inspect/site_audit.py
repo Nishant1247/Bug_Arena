@@ -115,6 +115,17 @@ class SiteAuditCoordinator:
         state = json.loads(path.read_text(encoding="utf-8"))
         return self._precision_run(session, state["profile"], state["max_iterations"]).summarize()
 
+    def retract_precision_claim(self, run_id: str, claim_id: str, *, reason: str, by_agent: str = "self") -> dict[str, Any]:
+        """Retract a precision-run finding in precision_ledger.json and record a /learn rule."""
+        session = self.sessions.get_session(run_id)
+        path = Path(session["run_dir"]) / "precision_ledger.json"
+        if not path.is_file():
+            raise KeyError(f"No precision ledger for run '{run_id}'.")
+        state = json.loads(path.read_text(encoding="utf-8"))
+        return self._precision_run(session, state["profile"], state["max_iterations"]).retract_claim(
+            claim_id, reason=reason, by_agent=by_agent
+        )
+
     def ensure_watch_runtime(
         self,
         run_id: str,

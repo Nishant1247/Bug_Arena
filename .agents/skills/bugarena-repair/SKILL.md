@@ -10,32 +10,79 @@ description: >-
 
 ## Precision QA mode
 
-Use this branch for a public QA audit. For a repository target, use the read-only repository audit tools. A browser audit requires an explicit site URL. Leave browser checks marked **not tested** when only source is available.
+Use this branch (or the standalone [precision-qa-auditor](../precision-qa-auditor/SKILL.md) skill) for a read-only public website QA audit. For a repository target, use the read-only repository audit tools (`audit_start`, `audit_round`, `audit_status`, `finding_verify`, `audit_report`). A browser audit requires an explicit site URL; leave browser checks marked **not tested** when only source code is available.
 
-1. **Plan.** Call `session_prepare` and `session_confirm` with the user's target, authorized scope, output location and Chrome grant. Set the page budget to the agreed coverage. Start with `site_audit_start(url, run_id, session_token, precision_profile="strict", max_iterations=60)`. The limit may be lowered. Commands such as `/plan`, `/explore`, `/dedupe`, `/verify` and `/learn` name stages within this workflow.
-2. **Explore.** Use `site_audit_round` with the same run ID and token to advance the queue. Inspect the three viewports at 1440×900, 768×1024 and 390×900. Restrict discovery to permitted public routes on the same origin. Record blocked actions, failed loads and missing measurements under coverage. Keep private reasoning out of evidence. Record testable alternatives, observations, calculations with units and a short evidence-based verdict.
-3. **Triage and verify.** A candidate needs steps, expected and observed behavior, a specific user impact, a screenshot and an exact DOM, accessibility, console, network or header record. Combine locations only when the root cause matches. Give the independent verifier the steps, expected behavior, route and viewport. Use fresh observations and a second deterministic method to rule out plausible alternative explanations. Strict requires 3/3 reproductions. A verified 2/3 result belongs in the separate Low priority intermittent section. Standard requires 2/2. Minimal collects leads only.
-4. **Stop and report.** Inspect `site_audit_status` for counts, remaining routes and the stop reason. Continue until the extra pass finds no new candidates, the configured limit is reached or the quality gate blocks publication. At every fifth iteration and at stop, inspect the evidence, unique causes and precision. Below 80%, recheck confirmed items before further discovery. Never erase retractions to improve precision. Call `report_build` on a completed, passing run. List unvisited routes, blocked actions and measurements that did not run, even if the findings table is empty.
+### 1. Ledger, Profile Defaults & Optional Sync
 
-### Specialist checks
+- **Config Mapping (`TARGET`, `PROFILE`, `MAX_ITERATIONS`, `USER_API`):** `TARGET` maps to the authorized `url` (`session_confirm` / `site_audit_start`), `PROFILE` maps to `precision_profile="strict"`, `MAX_ITERATIONS` maps to `max_iterations=60` (`1..60`), and `USER_API` maps to optional `USER_API_BASE_URL` / `USER_API_KEY_ENV`.
+- **Local BugArena Ledger (Default):** State, hash-chained `EvidenceVault` artifacts, and learned patterns persist locally under `.bugarena/` (`precision_ledger.json`, `EvidenceVault`, `.bugarena/learned_rules.json`).
+- **Default Profile & Cap:** `precision_profile="strict"`, `max_iterations=60` (`1..60`). Profiles: `strict` (`3/3` clean reproductions + 2nd deterministic `G1` check; `2/3` + `G1` -> `INTERMITTENT` `Low`), `standard` (`2/2` + `G1`), `minimal` (`LOGGED` leads only).
+- **Optional Control-Plane Sync (`USER_API_BASE_URL` / `USER_API_KEY_ENV`):** Set `USER_API_BASE_URL` (HTTPS host distinct from the target) and `USER_API_KEY_ENV` (name of the env var holding the bearer token) on the MCP server. Keep tokens, cookies, and raw credentials out of tool calls, evidence, and reports. Synced screenshots contain visible page pixels only. If sync fails after 1 retry, continue on the local BugArena ledger and record **API sync failed** under `Coverage and limits` (`not tested`).
+- **Optional Advisory Reasoning (`BUGARENA_PRECISION_BRAIN=1`):** Sends bounded, secret/PII-scrubbed candidate summaries (max 12 candidates) for advisory `THINK`/`REASON` checks (`BUGARENA_PRECISION_BRAIN_MODEL`); it cannot mutate evidence or mark findings `CONFIRMED`.
 
-Request `access_level="passive"` for public QA and grant Chrome explicitly. Optional synchronization uses the operator's `USER_API_BASE_URL` and `USER_API_KEY_ENV` settings on the MCP server. The latter names the environment variable holding the bearer token. Keep the token out of calls, evidence and reports. Synced screenshots contain the visible page pixels. If the API fails after one retry, continue with the local ledger and include **API sync failed** under coverage and limits.
+### 2. Rules R1–R10
 
-| Specialist | Evidence needed to advance a lead |
-| --- | --- |
-| Keyboard accessibility | Actual Tab and Escape behavior, focused element, overlay semantics, containment and focus return. Count stops leaving the overlay. |
-| Network | Same-origin request, status, content type, observed breakage and recurrence. Count failed and total requests per load. |
-| Console | Exact recurring error and the affected user action. Exclude tracker or browser blocking noise. |
-| DOM and accessibility | Element or accessibility-tree node, accessible name, image alternative, broken anchor, clipping or measured contrast. Compare the correct threshold for text size. |
-| Responsive layout | Viewport, element bounds and horizontal overflow in CSS pixels. Record tap-target dimensions. |
-| Content consistency | Compare like plans, currencies, regions and billing periods. For a price discrepancy record both values, arithmetic, time and region if known. |
-| Interaction | Exercise safe local controls such as disclosure widgets. Record tried / found. Skip actions with uncertain effects and all submissions, sign-ins, purchases and downloads. |
-| Configuration | Inspect observed document headers and cookie attributes passively. Record configuration gaps as Low and require demonstrated impact for a finding. |
-| Performance | Use measured layout-shift entries, long-task durations and observed transferred bytes. Mark unavailable measurements explicitly. |
+- **R1 (Authorization & Scope Lock):** Run `session_prepare` and `session_confirm` with target URL, `access_level="passive"`, scope, and explicit Chrome grant; respect `scope_paths`, `robots.txt`, `max_pages`, and `max_iterations`.
+- **R2 (Local Ledger & Secret Hygiene):** Persist locally by default; fall back cleanly if optional `USER_API_BASE_URL` / `USER_API_KEY_ENV` fails; redact secrets/tokens/cookies everywhere.
+- **R3 (EvidenceVault Proof & No CoT Leak):** Every `SubagentPacket` and confirmed finding requires a visible-page screenshot + finding-specific telemetry `evidence_refs[]`, `steps`, `expected`, `observed`, and one-sentence `impact`. Keep private chain-of-thought out of evidence/reports.
+- **R4 (Multi-Viewport & Deterministic `CALC`):** Inspect `1440x900`, `768x1024`, and `390x900` per route; include `THINK` (2–3 hypotheses), `REASON` (`LEAD | DISCARD`), and `CALC` (formula + inputs + units). Mark unmeasured values **not tested**.
+- **R5 (Dedupe & `L1–L7` Filtering):** Filter `KNOWN_FALSE_POSITIVE_CLASSES` (`L1–L7`) and collapse duplicate symptoms by `root_cause_key` with merged `affected_locations[]`.
+- **R6 (Impact Severity & Hardening Gaps):** Score `High` / `Medium` / `Low` strictly from `IMPACT` (`SeverityImpactScorer`); missing headers and cookie flags (`is_hardening_gap=true`) are strictly `Low` `"configuration gap"`, never `"vulnerabilities"`.
+- **R7 (Strict Read-Only & PreToolUse Block):** Allow same-origin public `GET`s and safe local controls only; PreToolUse / `_PrecisionTransport` blocks forms, `POST`s, logins, signups, checkouts, downloads, redirects, and third-party origins, logging blocked items under `not tested`.
+- **R8 (Context Attribution & `UNKNOWN`):** Record `region`, UTC `timestamp`, and `viewport` for dynamic/localized checks (pricing, `C5`); report `UNKNOWN` or **not tested** when unconfirmed.
+- **R9 (Finder/Verifier Isolation):** Finders (`S1–S9`) emit `LEAD | DISCARD` only, never `CONFIRMED`. `PrecisionVerifier.strip_finder_context` strips Finder `hypotheses`, `rationale`, and `calculation` before isolated clean replay (`3/3` strict / `2/2` standard) + second deterministic `G1` check.
+- **R10 (Quality Gate & Honest Reporting):** Enforce `PrecisionQualityGate` (`precision = confirmed / (confirmed + retracted) >= 80%`) every 5 iterations and before `/report`; below 80%, halt discovery, re-verify confirmed items, and capture `/learn` rules. Never delete retractions; always state `Precision does not measure recall.`
 
-On the first iteration, record calibration separately from findings. Check the search overlay's focus behavior (C1), observed media failure for `am-new-noise.avif` (C2), the permitted `/cdn-cgi/trace` status (C3), document headers (C4), and the lifetime offer versus FAQ on `/unlimited` (C5). Calibration expectations refer to the original example site. Record non-applicable or untested cases on other targets. Never contact the example CDN outside the approved origin.
+### 3. Subagent Contract, `SubagentPacket` & Context Isolation
 
-Reject transient navigation aborts, tracker failures, harmless lazy loading, static pattern matches, duplicate locations, and generic advice without impact. A retraction should explain the cause and how to recognize it in a future run. Report confirmed findings by priority, exact evidence and locations, followed by steps and fixes, intermittent cases, retractions, metrics, coverage limits and pasteable learned rules. Precision measures reviewed verdicts. It does not measure recall.
+Every specialist executes **`THINK` (2–3 competing hypotheses) -> act -> `REASON` (argue against own hypothesis, `LEAD | DISCARD`) -> `CALC` (formula + inputs)** and emits a `SubagentPacket`:
+
+```json
+{
+  "agent": "S1-S9 role name",
+  "route": "/path",
+  "viewport": "1440x900",
+  "hypotheses": ["Hypothesis A", "Hypothesis B"],
+  "observation": "Exact measured observation from EvidenceVault",
+  "calculation": "explicit_formula = inputs -> result",
+  "verdict": "LEAD | DISCARD",
+  "rationale": "Counterargument check and why lead stands or is discarded",
+  "evidence_refs": ["EV-0001", "EV-0002"],
+  "root_cause_key": "domain:root-cause:selector-or-path",
+  "confidence": 0.9
+}
+```
+
+(`SubagentPacket` also enforces one-sentence `impact` and carries `steps[]`, `expected`, `observed`, `affected_locations[]`, `suggested_fix`, `model_review`, `model_suggested_verdict`, and `is_hardening_gap`.) For Finder/Verifier context isolation, `PrecisionVerifier.strip_finder_context` passes only `{ route, viewport, steps, expected }` to the clean `VERIFIER`.
+
+### 4. Agents & S1–S9 Formulas
+
+- **Coordinating & Cross-Cutting Roles:** `ORCHESTRATOR` (coordinating agent / `PrecisionRun`), `PLANNER` (`SEED_ROUTES`, `/sitemap.xml`, `PrecisionBrain.think`), `FINDER` (`S1–S9`), `VERIFIER` (`verifier`), `SECURITY` (`S8` `storage-security-analyst`), `REPORTER` (`report-writer` / `build_precision_report`), `triage-reasoner`, `severity-calculator`, and `precision-calculator`.
+- **S1 `keyboard-a11y-analyst`:** Tab/Escape traversal, skip link, focus ring, overlay `role="dialog"`, `inert` background; formulas `no_visible_focus = noVisibleFocus / tabStops * 100%` and `escaping_transitions = escape_count / (samples - 1)`.
+- **S2 `network-analyst`:** Same-origin HTTP 4xx/5xx, failed loads, slow `/api/` (`>= 300 ms`), visible broken images (`naturalWidth === 0`); formula `failure_rate = failed_requests / total_requests * 100%`.
+- **S3 `console-analyst`:** CDP exceptions, `console.error`/`assert`, `Log.entryAdded`, `Audits.issueAdded`, `[role="alert"]` exception pairing; formulas `exception_count`, `console_error_count`, `log_error_count`, `audits_issue_count`, `recurrence = recurring_hits / reload_attempts`.
+- **S4 `dom-a11y-analyst`:** DOM + `Accessibility.getFullAXTree`, missing `alt`, unlabeled inputs, duplicate IDs, `lang`/charset, WCAG contrast; formula `contrast = (L1 + 0.05) / (L2 + 0.05)` vs `4.5` AA threshold, plus `missing_alt_count`, `unlabeled_inputs`, `duplicate_id_groups`, `ax_nodes`.
+- **S5 `responsive-analyst`:** All 3 viewports (`1440x900`, `768x1024`, `390x900`); formulas `horizontal_overflow = scrollWidth - clientWidth` (CSS px) and `small_tap_targets / total_tap_targets` (`min(width, height) < 44` px).
+- **S6 `content-consistency-analyst`:** Compare plans, currencies, billing periods, FAQ vs offer (`region`, UTC `timestamp`, `viewport` per R8); formulas `normalized_annual = monthly_amount * 12` vs stated annual, `distinct displayed values for the same field = N`.
+- **S7 `interaction-analyst`:** Safe read-only controls (`details > summary`, `input[type=search]`, filter `select`, tabs/disclosures, `404` probe); PreToolUse blocks forms/POSTs/auth/checkout/downloads (`not tested`); formulas `interaction_coverage = controls_tried / controls_found * 100%`, `Open disclosures after activating this control = 0 / 1`.
+- **S8 `storage-security-analyst` (`SECURITY`):** Passive 5 headers (`Content-Security-Policy`, `X-Frame-Options`, `Referrer-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`), mixed content, cookie flags (`Secure`, `HttpOnly`, `SameSite`); formulas `headers_present = present_count / 5`, `cookie_flag_gaps = cookies_missing_flags / total_cookies`. Strictly `Low` `"configuration gap"` (Rule R6).
+- **S9 `performance-memory-analyst`:** `CLS = max(session window sums of impact * distance)` (`> 0.10`), `long_tasks_over_50ms` (`> 50 ms`), `heap_delta = heap_after - heap_before` (`> 500_000` bytes or detached `leakedCount > 0`), transferred/encoded bytes; mark post-cutoff or unavailable metrics **not tested**.
+
+### 5. Known False-Positive Classes (L1–L7)
+
+- **L1:** Lazy-load notices on images that load and render fine (report only on HTTP 404/`naturalWidth === 0`/CLS).
+- **L2:** Console or network noise from ad-blockers or blocked third-party trackers (`ERR_BLOCKED_BY_CLIENT`).
+- **L3:** Static code-pattern matches (`document.write`, `innerHTML`) with no runtime failure.
+- **L4:** One-time navigation aborts (`net::ERR_ABORTED`) that do not recur across reloads.
+- **L5:** Transient errors that vanish cleanly on a second reload.
+- **L6:** Generic best-practice advice with no demonstrable user or system harm.
+- **L7:** Single root cause counted redundantly across multiple locations without deduplication.
+
+### 6. Loop Commands, Queue, Quality Gate, Calibration (C1–C5) & 7-Section Final Output
+
+- **Loop Commands & MCP Tools:** `/plan` (`session_prepare`, `session_confirm`, `site_audit_start(url, run_id, session_token, precision_profile="strict", max_iterations=60)` seeding `ROUTE_QUEUE` from `SEED_ROUTES` + `/sitemap.xml`), `/explore` (`site_audit_round` across 3 viewports with `PreToolUse` blocking logged under `not tested` and `PostToolUse` `EvidenceVault` capture + secret scrubbing), `/dedupe` (`triage-reasoner` `root_cause_key` merge + `L1–L7` filter), `/verify` (`3/3` strict + G1 -> `CONFIRMED`, `2/3` + G1 -> `INTERMITTENT` `Low`, `2/2` standard, failed -> `claim_retract`), `/learn` (`.bugarena/learned_rules.json`), `/quality-gate` (every 5 iterations and before `/report`: `precision = confirmed / (confirmed + retracted) >= 80%`), `/loop-status` (`site_audit_status`), `/report` (`Stop` hook enforcing `completed=true`, `PrecisionQualityGate >= 80%`, and `EvidenceVault.verify_chain()` before `report_build`).
+- **Calibration (C1–C5, Iteration 1 Separate from Findings):** Search overlay focus behavior (**C1**), `am-new-noise.avif` failure/content-type (**C2**), `/cdn-cgi/trace` status (**C3**, expected `404`), document headers `Content-Security-Policy` / `X-Frame-Options` / `Referrer-Policy` (**C4**), and `/unlimited` lifetime offer vs FAQ (**C5** with `region`, UTC `timestamp`, `viewport`). Record non-applicable or **not tested** on other targets; never contact the example CDN outside the approved origin.
+- **7-Section Final Output:** (1) Priority-ranked Confirmed Findings + repro/THINK/REASON/CALC/fix, (2) Intermittent (`2/3` strict `Low`), (3) Retracted & Not Reproduced (`claim_retract`), (4) Metrics & Calibration (`C1–C5`), (5) Coverage & Limits (`not tested`, unvisited routes, PreToolUse blocks, `API sync failed` if any), (6) `Precision does not measure recall.`, and (7) pasteable `LEARNED_RULES` (`<pattern> -> <not a bug> -> <how to recognize>`).
 
 This skill guides the agent through an autonomous, verified bug lifecycle. Rather than accepting a single LLM fix proposal that might introduce subtle regressions or excessive code churn, this workflow runs a competitive tournament where multiple candidate patches are objectively tested and scored.
 
@@ -46,6 +93,14 @@ This skill guides the agent through an autonomous, verified bug lifecycle. Rathe
 - The user reports a bug, error log, runtime exception, or unexpected behavior in a codebase.
 - The user requests to "find and fix bugs with multiple agents", "recreate the bug and test fixes", or "compare bug fixes across agents".
 - The user needs an objective guarantee that a proposed patch does not break existing test suites.
+
+---
+
+## Anti-Patterns
+
+- Never evaluate patches without a failing Red reproduction baseline (`bug_reproduce`) or bypass sandbox regression checks.
+- In Precision QA mode, never let Finders mark `CONFIRMED`, never pass Finder reasoning to `VERIFIER`, never delete retractions to pass `PrecisionQualityGate`, and never emit `POST`/form/third-party requests in read-only mode.
+- Never leak bearer tokens, cookies, or private chain-of-thought into `EvidenceVault`, sync payloads, or reports.
 
 ---
 

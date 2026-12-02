@@ -141,7 +141,7 @@ Execute test-first fix evaluation over confirmed ledger findings (LLM generation
 
 - `session_prepare(user_hint=None)`: Detect Chrome/Brave/Helium, check API key presence, return 13-question pre-start gate.
 - `session_confirm(answers)`: Validate answers, request explicit IDE browser permission (`ctx.elicit` with zero predefined browsers), force passive mode when unauthorized, write `scope_and_authorization.md`, issue `session_token`.
-- `site_audit_start(url, run_id, session_token, precision_profile="strict", max_iterations=60)` starts a background Chrome precision run and processes the first route. Use the exact session URL. Supported profiles are `strict`, `standard` and `minimal`. Omitting the profile on a new session selects the existing multi-browser workflow.
+- `site_audit_start(url, run_id, session_token, precision_profile=None, max_iterations=None)` starts a site audit and processes the first round. Pass `precision_profile="strict"` and `max_iterations=60` (allowed `1..60`) for a background Chrome precision QA run (`strict`, `standard`, or `minimal`), or omit `precision_profile` (`None`) on a new session to select the existing multi-browser workflow. Use the exact session URL.
 - `site_audit_round(run_id, session_token=...)` advances the existing run. A precision run retains its selected profile and iteration cap.
 - `site_audit_status(run_id, session_token=...)` returns run progress. For precision QA, check `completed` and `quality_gate.passed` before calling `report_build`. Request `formats=["md"]` for Markdown and JSON or include `"pdf"` for a browser-rendered PDF.
 - `browser_cursor_list(run_id)`: List active/closed `[mcp_<browser>]` cursor PIDs and ports.

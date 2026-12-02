@@ -18,6 +18,10 @@ The dispatcher chooses defaults from available keys. Python callers can configur
 
 Run `python scripts/check_api_keys.py --dry-run` to inspect configuration without provider calls. Live checks and `auto_generate=true` may call configured services. Keep credentials out of committed files.
 
+### Optional precision-audit reasoning
+
+Set `BUGARENA_PRECISION_BRAIN=1` to enable advisory model review during a precision QA run. It uses `BUGARENA_PRECISION_BRAIN_MODEL` when set; otherwise it selects Gemini, then Groq, from configured keys. With the setting unset, audits remain deterministic and make no model-provider requests. The model receives only bounded, secret/PII-scrubbed candidate summaries (not screenshots, cookies, or raw network logs). Its hypotheses and suggested `LEAD` / `DISCARD` verdict are advisory; it cannot change the collector's evidence or verdict, and only the isolated deterministic verifier can confirm a finding. Review requests may send those summaries to the selected provider.
+
 ## Execution boundaries
 
 ### Optional precision audit synchronization

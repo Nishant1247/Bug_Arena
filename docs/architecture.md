@@ -20,6 +20,10 @@ The [MCP server](../src/bugarena/server.py) orchestrates these components. Suppl
 
 ## State and outputs
 
+The precision website audit uses specialist Chrome collectors for discovery and a fresh browser profile for each verification attempt. The coordinator groups candidates by root cause and checks independent observations against the same cause. A finder cannot set a confirmed verdict. A detector with no supporting independent measurement stays in the coverage limits.
+
+Each MCP round advances one route at desktop, tablet and mobile sizes. The run directory holds the precision ledger, evidence manifest and artifacts. The ledger preserves completed rounds between calls in the same MCP session. The session grant and token are process-local. At report time the server checks the final gate and verifies the vault before exporting evidence links, affected locations and retractions. The optional user API mirrors audit data and learned rules.
+
 Repair registries in `server.py` are bounded, process-local structures. Restarting the server loses those in-memory IDs. Audit runs are persisted by [LoopOperator](../src/bugarena/audit/loop.py); inspect `audit_status` rather than assuming every finding is confirmed.
 
 The [fix loop](../src/bugarena/audit/fix_loop.py) evaluates candidate patches in temporary workspaces. Its result is an evaluation and champion identifier, not automatic application to the user's checkout. Review an exported diff before applying it.

@@ -991,10 +991,38 @@ async def collect_performance_rendering_sensors(
         try { return [...s.cssRules].some(r => r.media && String(r.media.mediaText).includes('print')); }
         catch { return false; }
       });
-      const shifts = performance.getEntriesByType ? performance.getEntriesByType('layout-shift') : [];
-      const cls = shifts.filter(e => !e.hadRecentInput).reduce((a, e) => a + (e.value || 0), 0);
-      const longTasks = (performance.getEntriesByType ? performance.getEntriesByType('longtask') : []).filter(t => t.duration > 50).length;
-      return {brokenImages, hasPrintRule, cls: Math.round(cls * 1000) / 1000, longTasksOver50ms: longTasks};
+      const buffered = type => {
+        if (!globalThis.PerformanceObserver?.supportedEntryTypes.includes(type)) return null;
+        const observer = new PerformanceObserver(() => {});
+        observer.observe({type, buffered:true});
+        const entries = observer.takeRecords();
+        observer.disconnect();
+        return entries;
+      };
+      const shifts = buffered('layout-shift')?.filter(e => !e.hadRecentInput)
+        .map(e => ({startTime:e.startTime, value:e.value, sources:e.sources.map(s => s.node?.id || s.node?.nodeName || '')}));
+      const tasks = buffered('longtask')?.filter(t => t.duration > 50)
+        .map(t => ({startTime:t.startTime, duration:t.duration}));
+      let cls = shifts ? 0 : null, sum = 0, first = -Infinity, last = -Infinity;
+      for (const shift of shifts || []) {
+        if (shift.startTime - last >= 1000 || shift.startTime - first >= 5000) {
+          first = shift.startTime;
+          sum = 0;
+        }
+        last = shift.startTime;
+        sum += shift.value;
+        cls = Math.max(cls, sum);
+      }
+      const resources = new Map(performance.getEntriesByType('resource').map(r => [r.name, r]));
+      const images = [...document.images].filter(i => i.complete && i.naturalWidth && i.getClientRects().length)
+        .map(i => {
+          const r = resources.get(i.currentSrc), box = i.getBoundingClientRect();
+          return {src:i.currentSrc, naturalWidth:i.naturalWidth, naturalHeight:i.naturalHeight,
+            renderedWidth:box.width, renderedHeight:box.height, devicePixelRatio,
+            encodedBytes:r?.encodedBodySize || null, transferBytes:r?.transferSize || null};
+        });
+      return {brokenImages, hasPrintRule, cls, layoutShifts:shifts ?? null, longTasks:tasks ?? null,
+        longTasksOver50ms:tasks?.length ?? null, images, observedUntilMs:performance.now()};
     })()
     """
     render_val = (await cdp.send("Runtime.evaluate", {"expression": render_js, "returnByValue": True})).get("result", {}).get("value", {}) or {}
@@ -1009,10 +1037,11 @@ async def collect_performance_rendering_sensors(
         for vp_label, vw, vh, is_mob in viewports:
             if viewport and vp_label != viewport:
                 continue
-            await cdp.send(
-                "Emulation.setDeviceMetricsOverride",
-                {"width": vw, "height": vh, "deviceScaleFactor": 2 if is_mob else 1, "mobile": is_mob},
-            )
+            if viewport is None:  # Precision callers already selected the viewport before navigation.
+                await cdp.send(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": vw, "height": vh, "deviceScaleFactor": 2 if is_mob else 1, "mobile": is_mob},
+                )
             await asyncio.sleep(0.08)
             ov_val = (
                 await cdp.send(
@@ -1021,13 +1050,18 @@ async def collect_performance_rendering_sensors(
                         "expression": (
                             "({scrollWidth: document.documentElement.scrollWidth,"
                             "clientWidth: document.documentElement.clientWidth,"
-                            "smallTapTargets: [...document.querySelectorAll('a,button,input')].filter(el => {"
-                            "const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.width < 44 || r.height < 44); }).length})"
+                            "tapTargets: [...document.querySelectorAll('a[href],button,input,select,summary,[role=tab]')].flatMap(el => {"
+                            "const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? "
+                            "[{id:el.id,tag:el.localName,width:r.width,height:r.height}] : []; })})"
                         ),
                         "returnByValue": True,
                     },
                 )
             ).get("result", {}).get("value", {}) or {}
+            if "tapTargets" in ov_val:
+                ov_val["smallTapTargets"] = sum(
+                    min(target["width"], target["height"]) < 44 for target in ov_val["tapTargets"]
+                )
             vp_results[vp_label] = ov_val
     finally:
         if viewport is None:
@@ -1062,7 +1096,7 @@ async def collect_performance_rendering_sensors(
         )
     cls_val = float(render_val.get("cls") or 0.0)
     if cls_val > 0.1:
-        calc = f"cls = sum(impact * distance) = {cls_val:.3f} > 0.10 threshold"
+        calc = f"CLS = max(session window sums of unexpected shift scores) = {cls_val:.3f} > 0.10"
         pkt = _packet_dict(
             agent="performance-memory-analyst",
             url=url,
@@ -1127,7 +1161,13 @@ async def collect_performance_rendering_sensors(
                     subagent_packet=pkt,
                 )
             )
-    return {"evidence_id": ev.evidence_id, "bundle": bundle, "findings": findings}
+    limits = ["Performance measurements end at the recorded observation time.",
+              "Bytes saved by re-encoding at rendered dimensions were not measured."]
+    if render_val.get("cls") is None:
+        limits.append("Layout shift measurements unavailable in this browser.")
+    if render_val.get("longTasksOver50ms") is None:
+        limits.append("Long-task measurements unavailable in this browser.")
+    return {"evidence_id": ev.evidence_id, "bundle": bundle, "findings": findings, "not_tested": limits}
 
 
 async def collect_content_consistency(
@@ -1143,24 +1183,44 @@ async def collect_content_consistency(
     (() => {
       const planName = el => el.closest('[data-plan]')?.getAttribute('data-plan') ||
         el.closest('article,section,[class*="plan"],[class*="card"]')?.querySelector('h1,h2,h3,h4')?.textContent.trim() || '';
-      const elements = [...document.querySelectorAll('p,li,span,div,strong,td,summary,h1,h2,h3,h4')]
-        .filter(el => el.childElementCount === 0 && el.getClientRects().length && el.textContent.includes('$'));
+      const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+      const elements = [...document.querySelectorAll('p,li,span,div,strong,td,summary,button,h1,h2,h3,h4')]
+        .filter(el => visible(el) && [...el.childNodes].some(n => n.nodeType === 3 && /[$€£₹]/.test(n.textContent)));
       const pricingMentions = [];
-      const re = /\$([\d,]+(?:\.\d{1,2})?)\s*(?:(?:\/|per)\s*(monthly|month|mo|annual|yearly|year|yr|lifetime)\b)?/gi;
+      const re = /([$€£₹])([\d,]+(?:\.\d{1,2})?)(?![\d,.])\s*(?:(?:\/|per)\s*(monthly|month|mo|annual|yearly|year|yr|lifetime)\b)?/gi;
       for (const el of elements) {
+        const text = el.innerText.trim();
+        const context = el.closest('[data-plan],article,section,details')?.innerText || text;
         for (const m of el.innerText.matchAll(re)) {
-          pricingMentions.push({plan: planName(el), label: el.innerText.trim().slice(0,160),
-            amount: Number(m[1].replaceAll(',', '')), period: (m[2] || 'unknown').toLowerCase()});
+          if (!/^\d+(\.\d{1,2})?$|^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(m[2])) continue;
+          const period = m[3] || text.match(/\b(monthly|annual|yearly|lifetime)\b/i)?.[1] || 'unknown';
+          pricingMentions.push({plan: planName(el), label:text.slice(0,240), currency:m[1], raw:m[0].trim(),
+            amount:Number(m[2].replaceAll(',', '')), period:period.toLowerCase(),
+            faq:/what is .+ really\s*\?/i.test(text), lifetime:/\blifetime\b/i.test(text) ||
+              (/\blifetime\b/i.test(context) && !/\b(monthly|annual|yearly)\b/i.test(context))});
         }
       }
-      return {pricingMentions, locale: navigator.language, region: 'unknown'};
+      const facts = [...document.querySelectorAll('[data-plan] [data-feature], [data-plan] time[datetime], [data-plan] [itemprop]')]
+        .filter(visible).flatMap(el => {
+          const plan = el.closest('[data-plan]').getAttribute('data-plan');
+          const field = el.getAttribute('data-feature') || el.getAttribute('itemprop') || el.getAttribute('aria-label');
+          const value = el.innerText.trim();
+          const qualifier = el.closest('[data-period]')?.getAttribute('data-period') || '';
+          return plan && field && value ? [{plan, field, qualifier, value:value.slice(0,240), node:el.outerHTML.slice(0,240)}] : [];
+        });
+      return {pricingMentions, facts, locale: navigator.language, region: 'unknown'};
     })()
     """
     res = await cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True})
     val = _extract_eval_value(res, {}) or {}
     mentions = val.get("pricingMentions") or []
     ts_utc = datetime.now(UTC).isoformat(timespec="seconds")
-    ev_payload = {"timestamp": ts_utc, "region": val.get("region", "unknown"), "viewport": viewport, "mentions": mentions}
+    offer = [m for m in mentions if m.get("lifetime") and not m.get("faq")]
+    faq = [m for m in mentions if m.get("faq")]
+    facts = val.get("facts", [])
+    ev_payload = {"timestamp": ts_utc, "region": val.get("region", "unknown"), "viewport": viewport,
+                  "locale": val.get("locale"), "mentions": mentions, "facts": facts,
+                  "lifetime_faq": {"offer": offer, "faq": faq, "status": "observed" if offer and faq else "not tested"}}
     ev = vault.record_artifact(json.dumps(ev_payload, indent=2), ext=".json", tool_name="cdp.content_consistency", args_summary=url)
     findings: list[dict[str, Any]] = []
 
@@ -1171,18 +1231,20 @@ async def collect_content_consistency(
 
     monthly = [m for m in mentions if m.get("period") in ("mo", "month", "monthly")]
     annual = [m for m in mentions if m.get("period") in ("yr", "year", "annual", "yearly")]
-    for mo, yr in ((m, a) for m in monthly for a in annual if plan_key(m) and plan_key(m) == plan_key(a)):
+    for mo, yr in ((m, a) for m in monthly for a in annual if plan_key(m) and plan_key(m) == plan_key(a)
+                   and m.get("currency", "$") == a.get("currency", "$")):
         mo_amt = float(mo["amount"])
         yr_amt = float(yr["amount"])
         expected_yr = round(mo_amt * 12.0, 2)
+        currency = mo.get("currency", "$")
         if yr_amt > expected_yr:
-            calc = f"normalized_annual = ${mo_amt:.2f}/mo * 12 = ${expected_yr:.2f}/yr < stated ${yr_amt:.2f}/yr"
+            calc = f"normalized_annual = {currency}{mo_amt:.2f}/mo * 12 = {currency}{expected_yr:.2f}/yr < stated {currency}{yr_amt:.2f}/yr"
             pkt = _packet_dict(
                 agent="content-consistency-analyst",
                 url=url,
                 viewport=viewport,
                 hypotheses=("Annual rate card out of sync with monthly rate.", "Copy contradicts billing math."),
-                observation=f"Stated annual ${yr_amt:.2f} exceeds 12x monthly (${expected_yr:.2f}).",
+                observation=f"Stated annual {currency}{yr_amt:.2f} exceeds 12x monthly ({currency}{expected_yr:.2f}).",
                 calculation=calc,
                 rationale="Check plan entitlements and any disclosed billing differences before confirming.",
                 evidence_ids=[ev.evidence_id],
@@ -1192,7 +1254,7 @@ async def collect_content_consistency(
             findings.append(
                 _finding(
                     panel="Elements",
-                    title=f"Check same-plan annual premium: ${mo_amt:.2f}/mo vs ${yr_amt:.2f}/yr",
+                    title=f"Check same-plan annual premium: {currency}{mo_amt:.2f}/mo vs {currency}{yr_amt:.2f}/yr",
                     severity="Medium",
                     detail=f"{calc} (region={ev_payload['region']}, time={ts_utc}, viewport={viewport})",
                     evidence_ids=[ev.evidence_id],
@@ -1206,7 +1268,132 @@ async def collect_content_consistency(
                     subagent_packet=pkt,
                 )
             )
-    return {"evidence_id": ev.evidence_id, "data": ev_payload, "findings": findings}
+    grouped: dict[tuple[str, str, str], set[str]] = {}
+    for fact in facts:
+        group = (fact["plan"], fact["field"], fact["qualifier"])
+        grouped.setdefault(group, set()).add(" ".join(fact["value"].split()))
+    for (plan, field, period), values in grouped.items():
+        if len(values) < 2:
+            continue
+        observation = f"{plan} lists distinct values for {field}: {', '.join(sorted(values))}"
+        key = f"content:plan-field:{plan}:{field}:{period}"
+        packet = _packet_dict(
+            agent="content-consistency-analyst", url=url, viewport=viewport,
+            hypotheses=("The plan description is inconsistent.", "The labels refer to different offer conditions."),
+            observation=observation, calculation=f"distinct displayed values for the same field = {len(values)}",
+            rationale="Verify units, dates, wording and offer conditions before confirming a contradiction.",
+            evidence_ids=[ev.evidence_id], root_cause_key=key,
+            impact=f"Buyers comparing {plan} may rely on conflicting descriptions of {field}.",
+        )
+        findings.append(_finding(panel="Elements", title=f"Check {plan} descriptions of {field}", severity="Low",
+            detail=observation, evidence_ids=[ev.evidence_id], url=url, browsers=(browser_name,),
+            fix="Clarify the conditions or reconcile the displayed plan details.", root_cause_key=key,
+            impact=packet["impact"], subagent_packet=packet))
+    limits = ["Unstructured dates and claims without comparable plan and field labels.",
+              "Prices in currencies or number formats outside the observed parser coverage."]
+    return {"evidence_id": ev.evidence_id, "data": ev_payload, "findings": findings, "not_tested": limits}
+
+
+async def exercise_precision_controls(cdp: CDPClient, capture_action, record, url: str, viewport: str) -> dict[str, Any]:
+    """Exercise local UI after the precision transport has disabled every outgoing request."""
+    inventory_js = """
+        (() => {
+          const controls = [...document.querySelectorAll(
+            'summary,input[type=search],select,button[role=tab],button[aria-expanded],button[aria-controls]'
+          )];
+          return controls.flatMap(el => {
+            if (el.disabled || el.closest('form,[inert]') || el.form || !el.getClientRects().length) return [];
+            const panel = document.getElementById(el.getAttribute('aria-controls'));
+            let kind;
+            if (el.matches('details > summary')) kind = 'disclosure';
+            else if (el.matches('input[type=search]')) kind = 'search';
+            else if (el.matches('select') && /filter/i.test([el.name,el.id,el.getAttribute('aria-label')].join(' '))) kind = 'filter';
+            else if (el.matches('button[type=button]') && panel &&
+                     !el.hasAttribute('aria-haspopup') && !/overlay|dialog/i.test(panel.id) &&
+                     (el.matches('[role=tab],[aria-expanded]') || panel.getAttribute('aria-roledescription') === 'carousel'))
+              kind = 'panel';
+            else return [];
+            const path = [];
+            for (let node = el; node && node.tagName !== 'HTML'; node = node.parentElement) {
+              const siblings = [...node.parentElement.children].filter(s => s.tagName === node.tagName);
+              path.unshift(node.localName + ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')');
+            }
+            return [{selector: 'html > ' + path.join(' > '), kind, tag: el.tagName, id: el.id}];
+          });
+        })()
+    """
+    inventory = _extract_eval_value(await cdp.send("Runtime.evaluate", {
+        "expression": inventory_js, "returnByValue": True}), [])
+    refs = []
+    limits = []
+    findings = []
+    independent = []
+    tried = 0
+    action_js = """
+        async spec => {
+          const el = document.querySelector(spec.selector);
+          if (!el || el.id !== spec.id || el.tagName !== spec.tag || el.disabled || el.form ||
+              el.closest('form,[inert]') || !el.getClientRects().length) return false;
+          const details = spec.kind === 'disclosure' ? el.closest('details') : null;
+          const openBefore = details?.open;
+          if (spec.kind === 'search' && el.matches('input[type=search]')) {
+            el.value = spec.value;
+            el.dispatchEvent(new Event('input', {bubbles:true}));
+          } else if (spec.kind === 'filter' && el.matches('select')) {
+            const alternative = [...el.options].find(o => !o.disabled && !o.selected);
+            if (!alternative) return false;
+            el.value = alternative.value;
+            el.dispatchEvent(new Event('change', {bubbles:true}));
+          } else if ((spec.kind === 'disclosure' && el.matches('details > summary')) ||
+                     (spec.kind === 'panel' && el.matches('button[type=button]') &&
+                      document.getElementById(el.getAttribute('aria-controls')))) {
+            el.click();
+          } else return false;
+          if (!details || openBefore) return {tried:true};
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const content = [...details.children].filter(child=>child !== el && child.textContent.trim());
+          return {tried:true, openBefore, openAfter:details.open, hasContent:content.length > 0,
+                  visibleContent:content.some(child=>child.checkVisibility ? child.checkVisibility() :
+                     child.getBoundingClientRect().height > 0), summary:el.innerText.slice(0,120)};
+        }
+    """
+    for spec in inventory:
+        exercised = False
+        values = ("", "qa " * 100, "<&?>") if spec["kind"] == "search" else (None,)
+        for value in values:
+            args = json.dumps({**spec, "value": value})
+            result = await cdp.send("Runtime.evaluate", {
+                "expression": f"({action_js})({args})", "awaitPromise": True, "returnByValue": True})
+            observed = _extract_eval_value(result)
+            if not observed:
+                limits.append(f"{spec['selector']} became unavailable or had no alternative.")
+                break
+            exercised = True
+            shot = await capture_action()
+            refs.append(shot)
+            if observed.get("hasContent") and not observed.get("openAfter") and not observed["visibleContent"]:
+                selector = spec["selector"]
+                key = f"disclosure-stays-closed:{urlparse(url).path}:{selector}"
+                dom_ref = record({"selector": selector, "open_after_click": False}, "dom.disclosure_state")
+                content_ref = record({"selector": selector, "visible_content": False,
+                                      "summary": observed["summary"]}, "layout.disclosure_content")
+                refs.extend((dom_ref, content_ref))
+                packet = _packet_dict(agent="interaction-analyst", url=url, viewport=viewport,
+                                      hypotheses=("A click handler cancels the disclosure.", "Rendering is delayed."),
+                                      observation=f"Disclosure {selector} remained closed after activation.",
+                                      calculation="Open disclosures after activating this control = 0 / 1",
+                                      rationale="Content remained hidden after two animation frames.",
+                                      evidence_ids=[shot, dom_ref], root_cause_key=key,
+                                      impact="Visitors cannot reveal the content under this disclosure.",
+                                      steps=(f"Open {url}", f"Activate the summary at {selector}"),
+                                      expected="The disclosure opens and displays its content.", selector=selector,
+                                      fix="Allow the native disclosure to open or update its open state in the handler.")
+                findings.append({"title": packet["observation"], "severity": "Medium", "subagent_packet": packet})
+                independent.append({"root_cause_key": key, "method": "Rendered disclosure content visibility",
+                                    "observed": {"visible_content": False}, "evidence_ref": content_ref})
+        tried += int(exercised)
+    return {"controls_tried": tried, "not_tested": limits, "evidence_refs": refs,
+            "findings": findings, "independent_checks": independent}
 
 
 async def collect_interaction_and_memory(

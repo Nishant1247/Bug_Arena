@@ -1171,6 +1171,15 @@ async def claim_retract(
     """Retract an inaccurate or uncertain claim without deleting history."""
     sess = _authorize_v2_tool(run_id, "claim_retract", session_token)
     rdir = Path(sess["run_dir"])
+    if (rdir / "precision_ledger.json").is_file():
+        res = await asyncio.to_thread(
+            _SITE_COORDINATOR.retract_precision_claim,
+            run_id,
+            claim_id,
+            reason=reason,
+            by_agent=agent_name,
+        )
+        return _scrub_payload(res)
     vault = EvidenceVault(rdir)
     sb = AgentScoreboard(rdir)
     ledger = ClaimLedger(rdir, vault=vault, scoreboard=sb)

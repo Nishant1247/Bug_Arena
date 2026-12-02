@@ -12,12 +12,14 @@ from itertools import pairwise
 from typing import Any
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
+from xml.etree import ElementTree
 
 import httpx
 
 from bugarena.browser.cdp import CDPError
 from bugarena.browser.cursor import AccessPolicy, AuthorizationError, BrowserCursor
 from bugarena.inspect.collectors import (
+    _packet_dict,
     collect_application,
     collect_console_and_issues,
     collect_content_consistency,
@@ -30,6 +32,7 @@ from bugarena.inspect.collectors import (
     collect_sources,
     compute_lighthouse_style_scores,
     enable_base_domains,
+    exercise_precision_controls,
 )
 from bugarena.inspect.matrix import ALL_PANELS, InspectCoverageMatrix
 from bugarena.truth.transcript import TranscriptLogger
@@ -82,6 +85,10 @@ class _PrecisionTransport:
         self.lock = asyncio.Lock()
         self.next_request = 0.0
         self.document_requests = 0
+        self.navigating = True
+        self.document_served = False
+        self.document_configuration: dict[str, Any] = {}
+        self.failed_images: dict[str, dict[str, Any]] = {}
         self.asset_count = 0
         self.interacting = False
 
@@ -124,7 +131,8 @@ class _PrecisionTransport:
         request = event["request"]
         url = request["url"]
         kind = event.get("resourceType")
-        is_doc = kind == "Document" and url == self.url and self.document_requests == 0
+        # BrowserCursor may retry Page.navigate once after an initial ERR_ABORTED.
+        is_doc = kind == "Document" and url == self.url and self.navigating and self.document_requests < 2
         is_asset = kind in {"Image", "Stylesheet", "Script", "Font", "Media"} and bool(
             re.search(r"\.(?:png|jpe?g|svg|gif|webp|avif|ico|css|m?js|woff2?|ttf|mp[34]|webm)$", url, re.IGNORECASE)
         )
@@ -137,6 +145,9 @@ class _PrecisionTransport:
         self.asset_count += int(is_asset)
         try:
             status, headers, data = await self.get(url)
+            if kind == "Image" and status >= 400:
+                self.failed_images[url] = {"method": "GET", "url": url, "status": status,
+                                           "content_type": headers.get("content-type", "")}
             if 300 <= status < 400 or "attachment" in headers.get("content-disposition", "").lower():
                 raise ValueError("Redirect or download blocked")
             clean_headers = [{"name": k, "value": v} for k, v in headers.multi_items()
@@ -144,6 +155,18 @@ class _PrecisionTransport:
                                                   "report-to", "nel", "link", "refresh", "speculation-rules"}]
             await cdp.send("Fetch.fulfillRequest", {"requestId": rid, "responseCode": status,
                            "responseHeaders": clean_headers, "body": base64.b64encode(data).decode("ascii")})
+            if is_doc:
+                names = ("content-security-policy", "x-frame-options", "referrer-policy",
+                         "strict-transport-security", "x-content-type-options")
+                cookies = []
+                for cookie in headers.get_list("set-cookie"):
+                    attributes = {part.partition("=")[0].strip().lower() for part in cookie.split(";")[1:]}
+                    cookies.append({flag: flag in attributes for flag in ("secure", "httponly", "samesite")})
+                self.document_configuration = {
+                    "headers_present": {name: bool(headers.get(name)) for name in names},
+                    "cookie_attributes": cookies,
+                }
+                self.document_served = True
         except (ValueError, httpx.HTTPError):
             self.blocked.add(f"{kind} could not be served within the read-only scope")
             await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
@@ -158,6 +181,8 @@ async def observe_precision_route(
         raise ValueError("Unsupported precision check or viewport")
     if not _precision_url_allowed(policy, url, scope_paths):
         raise AuthorizationError("Route outside the read-only scope")
+    # Use the browser's canonical representation, including "/" on a bare origin.
+    url = str(httpx.URL(url).copy_with(path=urlsplit(url).path or "/"))
     async with httpx.AsyncClient(trust_env=False, timeout=6.0) as client:
         transport = _PrecisionTransport(client, policy, url, scope_paths)
         await transport.load_robots()
@@ -177,8 +202,18 @@ async def observe_precision_route(
             await cdp.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height,
                            "deviceScaleFactor": 1, "mobile": width < 1000})
             await cursor.navigate(url, policy=policy, readiness_timeout=70.0)
-            if not transport.document_requests:
+            transport.navigating = False
+            frame = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]
+            if not transport.document_served or frame.get("unreachableUrl") or frame.get("url") != url:
                 raise RuntimeError("No document response was observed through the guarded transport")
+            readiness = await cdp.send("Runtime.evaluate", {
+                "expression": """document.readyState==='complete' ? true : new Promise(resolve => {
+                    const timer=setTimeout(()=>resolve(false),70000);
+                    addEventListener('load',()=>{clearTimeout(timer);resolve(true)}, {once:true});
+                })""", "awaitPromise": True, "returnByValue": True,
+            }, timeout=72)
+            if readiness.get("result", {}).get("value") is not True:
+                raise TimeoutError("Document assets did not finish loading.")
             return await _precision_snapshot(cursor, vault, transport, viewport, check, calibrate, domain_limits)
         finally:
             await cursor.close()
@@ -221,19 +256,104 @@ async def _precision_snapshot(
 
     page_image = await capture()
     refs.extend([network["evidence_id"], console["evidence_id"]])
+    if check in {"all", "S8"}:
+        record(transport.document_configuration, "http.document.configuration")
+    if check in {"all", "S2"}:
+        # Check only failed public image GETs that the user can actually see.
+        broken = await evaluate("""
+            [...document.images].filter(i => i.complete && !i.naturalWidth &&
+                i.getClientRects().length && getComputedStyle(i).visibility === 'visible' &&
+                i.getBoundingClientRect().width > 0 && i.getBoundingClientRect().height > 0)
+                .map(i => ({url:i.currentSrc, tag:i.tagName, id:i.id, alt:i.alt}))
+        """)
+        broken_by_url = {node["url"]: node for node in broken}
+        for entry in transport.failed_images.values():
+            resource = entry["url"]
+            if resource not in broken_by_url or not transport.allows(resource):
+                continue
+            key = "image:http-failure:" + resource
+            node = broken_by_url[resource]
+            ref = record({"node": node, "response": entry}, "dom.visible_broken_image")
+            observed = f"Visible image {resource} returned HTTP {entry['status']} and decoded to zero pixels."
+            packet = _packet_dict(agent="network-analyst", url=url, viewport=viewport,
+                                  hypotheses=("Asset is missing.", "A transient response interrupted loading."),
+                                  observation=observed, calculation="naturalWidth = 0 px",
+                                  rationale="The failed GET belongs to a visible image.", evidence_ids=[network["evidence_id"], ref],
+                                  root_cause_key=key, impact="Visitors see a broken image in the page.",
+                                  steps=(f"Open {url}", f"Inspect image {resource}"), observed=observed,
+                                  expected="The visible image loads.", fix="Restore the image or update its URL.")
+            network["findings"].append({"title": observed, "subagent_packet": packet, "severity": "Medium"})
+            try:
+                status, headers, _ = await transport.get(resource)
+            except (ValueError, httpx.HTTPError):
+                limits.append(f"Independent image request did not complete for {resource}")
+                continue
+            data = {"url": resource, "status": status, "content_type": headers.get("content-type", "")}
+            independent.append({"root_cause_key": key, "method": "Independent same-origin GET",
+                                "confirmed": status >= 400, "observed": data,
+                                "evidence_ref": record(data, "http.visible_image_recheck")})
     if check in {"all", "S2", "S8"}:
         results.append(network)
     if check in {"all", "S3"}:
         results.append(console)
+        warnings = [e.get("entry", {}).get("text", "") for e in cdp.events.get("Log.entryAdded", [])
+                    if e.get("entry", {}).get("level") == "warning"]
+        record({"warnings": warnings, "exceptions": console["exc_count"]}, "cdp.console_summary")
+        if console["findings"]:
+            alerts = await evaluate("""
+                [...document.querySelectorAll('[role=alert]')].filter(el=>el.getClientRects().length &&
+                    getComputedStyle(el).visibility === 'visible')
+                    .map(el=>({id:el.id,text:el.innerText.trim().slice(0,300)}))
+            """)
+            # Only attach user impact when an exact runtime error is displayed
+            # to the visitor. Other console messages remain raw telemetry.
+            for finding in console["findings"]:
+                if finding["panel"] != "Console":
+                    continue
+                err = json.loads(finding["detail"])
+                if err.get("kind") != "exception":
+                    continue
+                message = err["message"].splitlines()[0].strip()
+                alert = next((item for item in alerts if item["id"] and len(message) >= 12 and
+                              message in item["text"]), None)
+                if not alert:
+                    continue
+                key = f"console:visible-exception:{urlsplit(url).path}#{alert['id']}:{message}"
+                packet = _packet_dict(agent="console-analyst", url=url, viewport=viewport,
+                                      hypotheses=("Unhandled page exception.", "Message appears only in DevTools."),
+                                      observation=message, calculation="Matching uncaught exception and visible alert = 1 pair",
+                                      rationale="The page displays the runtime error text to visitors.",
+                                      evidence_ids=[console["evidence_id"]], root_cause_key=key,
+                                      impact="Visitors see an internal exception message in the page alert.",
+                                      steps=[f"Open {url}", f"Inspect the alert #{alert['id']}"],
+                                      expected="The page loads without displaying an internal exception.",
+                                      fix="Handle the exception and display an actionable message.")
+                finding.update(root_cause_key=key, severity="Medium", subagent_packet=packet)
+                independent.append({"root_cause_key": key, "method": "Visible DOM alert",
+                                    "observed": alert, "evidence_ref": record(alert, "dom.visible_error")})
+            limits.append("Console alerts without an independently observed user impact remain telemetry.")
     if check in {"all", "S4"}:
         dom = await collect_elements(cdp, vault, url, "chrome")
         results.append(dom)
         # Tie AX and DOM to the very same control. A different unnamed node is
         # insufficient evidence for the candidate that DOM flagged.
         missing_ids = {item["id"] for item in dom["data"]["unlabeledInputs"] if item.get("id")}
+        generic = next((f for f in dom["findings"] if f["root_cause_key"] == "dom:input-missing-label"), None)
+        if generic:
+            dom["findings"].remove(generic)
+            for field_id in sorted(missing_ids):
+                key = f"dom:input-missing-label:{urlsplit(url).path}#{field_id}"
+                observation = f"Control #{field_id} has no associated label in the DOM."
+                packet = dict(generic["subagent_packet"], root_cause_key=key, observation=observation,
+                              observed=observation, calculation="Controls examined for this ID = 1",
+                              steps=[f"Open {url}", f"Inspect the accessible name of #{field_id}"],
+                              expected=f"Control #{field_id} has an accessible name.")
+                dom["findings"].append(dict(generic, root_cause_key=key, title=observation, subagent_packet=packet))
+            if any(not item.get("id") for item in dom["data"]["unlabeledInputs"]):
+                limits.append("Unnamed controls without stable IDs could not be matched to an accessibility node.")
         ax = await cdp.send("Accessibility.getFullAXTree")
         for node in ax.get("nodes", ()):
-            if node.get("ignored") or node.get("name", {}).get("value") or node.get("role", {}).get("value") not in (
+            if node.get("ignored") or node.get("role", {}).get("value") not in (
                     "textbox", "combobox", "spinbutton", "checkbox", "radio", "listbox", "searchbox", "slider"):
                 continue
             backend = node.get("backendDOMNodeId")
@@ -242,13 +362,14 @@ async def _precision_snapshot(
             described = (await cdp.send("DOM.describeNode", {"backendNodeId": backend}))["node"]
             attrs = described.get("attributes", [])
             input_id = dict(zip(attrs[::2], attrs[1::2], strict=True)).get("id")
-            if input_id not in missing_ids:
+            if input_id not in missing_ids or any(d["id"] == input_id for d in dom["data"]["dupIds"]):
                 continue
-            data = {"id": input_id, "role": node["role"]["value"], "accessible_name": "", "backendDOMNodeId": backend}
+            name = node.get("name", {}).get("value", "")
+            data = {"id": input_id, "role": node["role"]["value"], "accessible_name": name, "backendDOMNodeId": backend}
             ref = record(data, "cdp.accessibility_unnamed_control")
-            independent.append({"root_cause_key": "dom:input-missing-label", "method": "Accessibility.getFullAXTree",
+            independent.append({"root_cause_key": f"dom:input-missing-label:{urlsplit(url).path}#{input_id}",
+                                "method": "Accessibility.getFullAXTree", "confirmed": not bool(name.strip()),
                                 "observed": data, "evidence_ref": ref})
-            break
     if check in {"all", "S5", "S9"}:
         perf = await collect_performance_rendering_sensors(cdp, vault, url, "chrome", viewport=viewport)
         results.append(perf)
@@ -264,11 +385,31 @@ async def _precision_snapshot(
         content = await collect_content_consistency(cdp, vault, url, "chrome", viewport=viewport)
         results.append(content)
         if urlsplit(url).path.rstrip("/") == "/unlimited":
-            calibration["C5"] = {"status": "observed", "observed": content["data"],
+            faq = content["data"].get("lifetime_faq", {})
+            calibration["C5"] = {"status": faq.get("status", "not tested"), "observed": content["data"],
                                  "evidence_refs": [page_image, content["evidence_id"]]}
     links = await evaluate("[...document.links].filter(a=>!a.hasAttribute('download')).map(a=>a.href)")
     links = list(dict.fromkeys(urldefrag(link).url for link in links if transport.allows(urldefrag(link).url)))
     if calibrate:
+        sitemap_url = urljoin(transport.policy.allowed_origin, "/sitemap.xml")
+        if transport.allows(sitemap_url):
+            try:
+                status, _, xml = await transport.get(sitemap_url)
+                if status == 200 and len(xml) <= 1_000_000:
+                    # A sitemap is a list of URLs; no DTDs or non-UTF-8 input are needed.
+                    source = xml.decode("utf-8-sig")
+                    if "<!" not in source and "\x00" not in source:
+                        sitemap = ElementTree.fromstring(source)
+                        for loc in sitemap.findall("{*}url/{*}loc"):
+                            link = (loc.text or "").strip()
+                            if transport.allows(link):
+                                links.append(link)
+                        links = list(dict.fromkeys(links))
+                elif status != 404:
+                    limits.append(f"Sitemap unavailable (HTTP {status}, {len(xml)} bytes)")
+            except (ValueError, httpx.HTTPError, ElementTree.ParseError):
+                limits.append("Sitemap could not be read")
+
         def calibration_result(code: str, status: str, observation: Any, ref: str) -> None:
             calibration[code] = {"status": status, "observed": observation, "evidence_refs": [page_image, ref]}
 
@@ -303,8 +444,8 @@ async def _precision_snapshot(
               });
               if(dialog) return {id:dialog.id,opened:false};
               if(!opener) return null;
-              opener.click();
-              return {id:opener.getAttribute('aria-controls'),opened:true};
+              opener.focus(); opener.click();
+              return {id:opener.getAttribute('aria-controls'),openerId:opener.id,opened:true};
             })()""")
         async def capture_action() -> str:
             shot = await capture()
@@ -320,7 +461,8 @@ async def _precision_snapshot(
             focus_js = (
                 "(()=>{const d=document.getElementById("+overlay_id+"),e=document.activeElement;"
                 "return {open:!!d?.getClientRects().length,inside:!!d?.contains(e),"
-                "role:d?.getAttribute('role')||(d?.tagName==='DIALOG'?'dialog':''),node:e?.outerHTML.slice(0,180)};})()"
+                "role:d?.getAttribute('role')||(d?.tagName==='DIALOG'?'dialog':''),modal:"
+                "d?.matches(':modal,[aria-modal=true]'),node:{tag:e?.tagName,id:e?.id}};})()"
             )
             samples = [await evaluate(focus_js)]
             tab_image = page_image
@@ -342,7 +484,7 @@ async def _precision_snapshot(
                     "tested_overlay": scoped["id"], "escaping_stops": escape_count, "role": samples[-1]["role"]},
                     "evidence_refs": [tab_image, ref]}
             if escape_count:
-                key = "keyboard-overlay:" + scoped["id"]
+                key = f"keyboard-overlay:{urlsplit(url).path}#{scoped['id']}"
                 observed = f"Tab moved focus out of visible overlay {scoped['id']}"
                 packet = {
                     "agent": "keyboard-a11y-analyst", "route": urlsplit(url).path or "/", "viewport": viewport,
@@ -359,18 +501,55 @@ async def _precision_snapshot(
                 results.append({"evidence_id": ref, "findings": [{
                     "title": observed, "root_cause_key": key, "subagent_packet": packet,
                     "evidence_refs": [tab_image, ref], "severity": "Medium"}]})
+                focus_id = samples[-1]["node"]["id"]
+                if focus_id and samples[-1]["modal"]:
+                    ax = await cdp.send("Accessibility.getFullAXTree")
+                    for node in ax.get("nodes", []):
+                        focused = any(prop.get("name") == "focused" and prop.get("value", {}).get("value") is True
+                                      for prop in node.get("properties", []))
+                        if focused and node.get("backendDOMNodeId"):
+                            desc = await cdp.send("DOM.describeNode", {"backendNodeId": node["backendDOMNodeId"]})
+                            attrs = desc["node"].get("attributes", [])
+                            if dict(zip(attrs[::2], attrs[1::2], strict=True)).get("id") == focus_id:
+                                data = {"outside_focused_id": focus_id, "modal": scoped["id"], "ax_role": node["role"]}
+                                independent.append({"root_cause_key": key, "method": "AX focused backend node",
+                                                    "observed": data, "evidence_ref": record(data, "ax.modal_focus_escape")})
+                                break
+            if samples[-1]["open"]:
+                for event_type in ("keyDown", "keyUp"):
+                    await cdp.send("Input.dispatchKeyEvent", {"type": event_type, "key": "Escape", "code": "Escape",
+                                                              "windowsVirtualKeyCode": 27})
+                await capture_action()
+                after_escape = await evaluate(focus_js)
+                opener_id = scoped.get("openerId")
+                record({"overlay": scoped["id"], "open_after_escape": after_escape["open"],
+                        "focus_returned": after_escape["node"]["id"] == opener_id if opener_id else None,
+                        "focused_node": after_escape["node"]}, "cdp.keyboard_dismissal")
+        if check in {"all", "S7"}:
+            exercised = await exercise_precision_controls(cdp, capture_action, record, url, viewport)
+            controls_tried += exercised["controls_tried"]
+            limits.extend(exercised["not_tested"])
+            refs.extend(exercised["evidence_refs"])
+            independent.extend(exercised["independent_checks"])
+            results.append({"evidence_id": page_image, "findings": exercised["findings"]})
         limits.append("Forms, arbitrary button handlers, linked downloads and unexercised controls")
     findings = []
     for result in results:
+        limits.extend(result.get("not_tested", []))
         refs.append(result["evidence_id"])
         for finding in result["findings"]:
             pkt = finding.get("subagent_packet")
-            if pkt and not finding.get("is_hardening_gap"):
+            if pkt:
                 pkt["evidence_refs"] = list(dict.fromkeys([*pkt["evidence_refs"], page_image]))
                 pkt["viewport"] = viewport
                 findings.append(finding)
     if cdp.handler_errors:
         raise RuntimeError("Chrome request interception failed")
+    if any(kind in message.split() for message in transport.blocked
+           for kind in ("Script", "Stylesheet", "Document", "XHR", "Fetch", "Font")):
+        # A missing dependency can produce the same artificial defect on every replay.
+        independent.clear()
+        limits.append("Independent confirmation withheld because a page dependency was blocked.")
     return {"findings": findings, "evidence_refs": list(dict.fromkeys(refs)), "links": links,
             "independent_checks": independent, "calibration": calibration, "not_tested": sorted(set(limits) | transport.blocked),
             "controls_found": controls_found, "controls_tried": controls_tried}

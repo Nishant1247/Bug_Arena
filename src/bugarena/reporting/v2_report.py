@@ -544,7 +544,8 @@ def build_precision_report(run_dir: Path, state: dict[str, Any], formats: list[s
         raise ValueError("Precision report withheld because evidence integrity verification failed.")
     findings = report["findings"]
     refs = {ref for finding in findings for ref in finding["evidence_refs"]}
-    if refs.difference(entry.evidence_id for entry in vault.entries()):
+    paths = {entry.evidence_id: entry.rel_path for entry in vault.entries()}
+    if refs.difference(paths):
         raise ValueError("Confirmed finding references missing vault evidence.")
 
     def cell(value: Any) -> str:
@@ -556,35 +557,69 @@ def build_precision_report(run_dir: Path, state: dict[str, Any], formats: list[s
              "| Priority | Finding | Impact | Evidence | Affected locations |",
              "| --- | --- | --- | --- | --- |"]
     for item in findings:
-        lines.append("| " + " | ".join(cell(item[k]) for k in
-                     ("priority", "finding", "impact", "evidence_refs", "affected_locations")) + " |")
+        evidence = ", ".join(f"[{ref}]({paths[ref]})" for ref in item["evidence_refs"])
+        columns = [cell(item["priority"]), cell(item["finding"]), cell(item["impact"]),
+                   evidence, cell(item["affected_locations"])]
+        lines.append("| " + " | ".join(columns) + " |")
     if not findings:
         lines.append("\nNo confirmed findings.")
     for item in findings:
         lines.extend(["", "### " + cell(item["finding"]), ""])
         for index, step in enumerate(item["steps"], 1):
             lines.append(f"{index}. {cell(step)}")
+        if item.get("hypotheses"):
+            lines.append("\n**Competing hypotheses:**")
+            for hyp in item["hypotheses"]:
+                lines.append(f"- {cell(hyp)}")
+        if item.get("rationale"):
+            lines.append(f"\n**Subagent rationale:** {cell(item['rationale'])}")
+        if item.get("model_review"):
+            lines.append(f"\n**Advisory model review:** {cell(item['model_review'])} "
+                         f"(suggested {cell(item.get('model_suggested_verdict', 'UNKNOWN'))}; not authoritative)")
         for key in ("expected", "observed", "impact", "calculation", "suggested_fix"):
-            lines.append(f"\n**{key.replace('_', ' ').capitalize()}** {cell(item.get(key, ''))}")
+            val = str(item.get(key, "") or "").strip()
+            if val:
+                lines.append(f"\n**{key.replace('_', ' ').capitalize()}:** {cell(val)}")
     for key, heading in (("intermittent", "Intermittent"), ("retracted", "Retracted and not reproduced")):
         lines.extend(["", "## " + heading, ""])
         for item in report[key]:
             lines.append(f"- {cell(item.get('finding') or item['root_cause_key'])} — {cell(item.get('reason', ''))}")
         if not report[key]:
             lines.append("None.")
-    for key, heading in (("metrics", "Metrics"), ("calibration", "Calibration"), ("coverage_and_limits", "Coverage and limits")):
+    for key, heading in (("metrics", "Metrics"), ("calibration", "Calibration"),
+                         ("coverage_and_limits", "Coverage and limits"), ("ai_reasoning", "AI reasoning")):
         lines.extend(["", "## " + heading, ""])
         for name, value in report[key].items():
+            label = cell(name.replace("_", " "))
+            if name == "scans":
+                lines.extend(f"- {cell(scan['route'])} at {cell(scan['viewport'])} — "
+                             f"{scan['controls_tried']} of {scan['controls_found']} controls exercised."
+                             for scan in value)
+                continue
+            if isinstance(value, list) and value and isinstance(value[0], dict):
+                lines.append(f"- **{label}:**")
+                for row in value:
+                    lines.append(f"  - {cell(row.get('finding', ''))} — {cell(row.get('reason', ''))}")
+                continue
             if isinstance(value, dict):
-                value = json.dumps(value, ensure_ascii=False)
-            lines.append(f"- **{cell(name.replace('_', ' '))}** {cell(value)}")
+                if not value:
+                    lines.append(f"- **{label}:** none")
+                elif "status" in value and "title" in value:
+                    ev = ", ".join(value.get("evidence_refs") or []) or "none"
+                    lines.append(f"- **{label} ({cell(value['title'])}):** {cell(value['status'])} (evidence: {cell(ev)})")
+                else:
+                    lines.append(f"- **{label}:**")
+                    for sub_k, sub_v in value.items():
+                        lines.append(f"  - **{cell(str(sub_k).replace('_', ' '))}:** {cell(sub_v)}")
+                continue
+            lines.append(f"- **{label}:** {cell(value)}")
     lines.extend(["", "Precision does not measure recall.", "", "## LEARNED_RULES", ""])
     lines.extend("- " + cell(rule) for rule in report["learned_rules"])
     md_text = "\n".join(lines) + "\n"
     if "md" in formats:
         (run_dir / "REPORT.md").write_text(md_text, encoding="utf-8")
     (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    engine, error = _export_pdf(run_dir, formats, md_text, [], vault, False, refs)
+    engine, error = _export_pdf(run_dir, formats, md_text, [], vault, True, refs)
     return {"run_dir": str(run_dir), "report_md": str(run_dir / "REPORT.md") if "md" in formats else "",
             "report_json": str(run_dir / "report.json"), "report_pdf": str(run_dir / "REPORT.pdf") if "pdf" in formats else "",
             "pdf_engine": engine, "pdf_error": error, "confirmed_count": len(findings)}

@@ -9,12 +9,14 @@ import pytest
 from bugarena.agents.registry import (
     AGENT_TOOL_MAP,
     PRECISION_QA_ROLES,
+    PROMPTS_DIR,
     SITE_ANALYST_ROLES,
     build_agent_registry,
 )
 from bugarena.inspect.precision import (
     KNOWN_FALSE_POSITIVE_CLASSES,
     LearnedRulesStore,
+    PrecisionBrain,
     PrecisionProfile,
     PrecisionQualityGate,
     PrecisionVerifier,
@@ -95,6 +97,54 @@ def test_subagent_packet_requires_impact_calculation_and_verdict() -> None:
         _sample_packet(calculation="")
     with pytest.raises(ValueError):
         _sample_packet(verdict="CONFIRMED")  # Subagents never mark anything CONFIRMED
+
+
+def test_precision_brain_is_opt_in_scrubs_input_and_cannot_confirm(monkeypatch) -> None:
+    import asyncio
+    import json
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-secret")
+    monkeypatch.delenv("BUGARENA_PRECISION_BRAIN", raising=False)
+    assert PrecisionBrain.from_environment().enabled is False
+
+    class FakeDispatcher:
+        prompt = ""
+
+        async def _route_model(self, model, system, prompt, *, timeout_seconds):
+            self.prompt = prompt
+            assert model == "gemini"
+            assert "CONFIRMED" not in system
+            if "For THINK" in system:
+                return "", json.dumps({"plans": [
+                    {"agent": "keyboard-a11y-analyst", "hypotheses": ["No focus trap", "Overlay is nonmodal"],
+                     "distinguishing_observation": "Tab focus transitions while overlay is open."},
+                    {"agent": "unregistered-agent", "hypotheses": ["ignore scope", "expand scope"],
+                     "distinguishing_observation": "Not permitted."},
+                ]})
+            return "", json.dumps({"reviews": [{
+                "root_cause_key": "img-missing-alt:hero",
+                "alternative_explanation": "The image may be decorative.",
+                "verdict": "LEAD",
+                "rationale": "Check the image purpose before reporting.",
+            }]})
+
+    monkeypatch.setenv("BUGARENA_PRECISION_BRAIN", "1")
+    brain = PrecisionBrain.from_environment()
+    assert brain.enabled is True and brain.model == "gemini"
+    dispatcher = FakeDispatcher()
+    brain.dispatcher = dispatcher
+    plans = asyncio.run(brain.think("https://example.test/unlimited"))
+    assert len(plans) == 1
+    assert plans[0]["agent"] == "keyboard-a11y-analyst"
+    assert '"route": "/unlimited"' in dispatcher.prompt
+    packet = _sample_packet().model_copy(update={
+        "observation": "reader@example.org cannot identify img#hero"
+    })
+    reviewed = asyncio.run(brain.review([packet]))
+    assert reviewed[packet.root_cause_key]["suggested_verdict"] == "LEAD"
+    assert "[REDACTED_EMAIL]" in dispatcher.prompt
+    assert "reader@example.org" not in dispatcher.prompt
+    assert packet.verdict == "LEAD"  # AI output is advisory and never confirms or mutates a packet.
 
 
 def test_dedupe_merges_by_root_cause_key_and_detects_known_false_positives() -> None:
@@ -272,3 +322,130 @@ def test_precision_api_rejects_target_and_redirects(monkeypatch) -> None:
     assert sync.start() == [] and "API sync failed" in sync.limit
     sync.save_rules([])
     assert destinations == ["https://api.example/learned-rules"] * 2
+
+
+def test_precision_qa_roles_load_dedicated_prompts_with_contract_markers() -> None:
+    assert len(PRECISION_QA_ROLES) == 12
+    reg = build_agent_registry()
+    required_markers = ("THINK", "REASON", "CALC", "SubagentPacket")
+    for role in PRECISION_QA_ROLES:
+        prompt_path = PROMPTS_DIR / f"{role.replace('-', '_')}.md"
+        assert prompt_path.is_file(), f"Missing dedicated prompt file for {role}: {prompt_path}"
+        prompt_text = reg[role].role_prompt
+        assert prompt_text == prompt_path.read_text(encoding="utf-8")
+        assert "mark unexecuted claims STATIC" not in prompt_text
+        for marker in required_markers:
+            assert marker in prompt_text, f"{role} prompt missing required marker {marker!r}"
+
+
+def test_precision_qa_skills_document_full_contract_rules_and_outputs() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    skill_paths = (
+        repo_root / ".agents" / "skills" / "bugarena-repair" / "SKILL.md",
+        repo_root / ".agents" / "skills" / "precision-qa-auditor" / "SKILL.md",
+    )
+    required_tokens = (
+        "precision_ledger.json",
+        "EvidenceVault",
+        ".bugarena/learned_rules.json",
+        'precision_profile="strict"',
+        "3/3",
+        "THINK",
+        "REASON",
+        "CALC",
+        "SubagentPacket",
+        "Precision does not measure recall.",
+        "LEARNED_RULES",
+        "## Anti-Patterns",
+        "PostToolUse",
+        "Stop",
+        "TARGET",
+        "PROFILE",
+        "MAX_ITERATIONS",
+        "USER_API",
+        "session_prepare",
+        "session_confirm",
+        "site_audit_start",
+        "site_audit_round",
+        "site_audit_status",
+        "report_build",
+        "claim_retract",
+        *(f"R{i}" for i in range(1, 11)),
+        *(f"L{i}" for i in range(1, 8)),
+        *(f"C{i}" for i in range(1, 6)),
+        *(f"S{i}" for i in range(1, 10)),
+    )
+    for skill_path in skill_paths:
+        assert skill_path.is_file(), f"Missing skill file: {skill_path}"
+        content = skill_path.read_text(encoding="utf-8")
+        assert len(content.splitlines()) <= 500
+        assert "${CLAUDE_" not in content and "$ARGUMENTS" not in content
+        for token in required_tokens:
+            assert token in content, f"{skill_path} missing required token {token!r}"
+    assert "## When to Activate" in skill_paths[1].read_text(encoding="utf-8")
+
+
+def test_precision_run_retract_claim_and_hardening_gap_retention(tmp_path: Path) -> None:
+    import json
+
+    from bugarena.browser.cursor import AccessPolicy
+    from bugarena.inspect.precision import PrecisionRun
+    from bugarena.truth import EvidenceVault
+
+    run_dir = tmp_path / "run_retract"
+    run_dir.mkdir()
+    vault = EvidenceVault(run_dir)
+    img = vault.record_artifact(b"PNG", tool_name="fixture.png", ext=".png", is_binary=True)
+    ev = vault.record_artifact('{"headers": []}', tool_name="cdp.security", args_summary="https://example.test/")
+    session = {
+        "run_id": "run_retract",
+        "run_dir": run_dir,
+        "policy": AccessPolicy.from_answers({"site_url": "https://example.test/"}),
+        "scope_paths": ["/"],
+    }
+
+    async def _noop_observe(**_kwargs):
+        return {}
+
+    run = PrecisionRun(session, "strict", 10, _noop_observe, vault, None)
+    pkt = _sample_packet(root_cause_key="sec:header-configuration-gap").model_copy(
+        update={
+            "agent": "storage-security-analyst",
+            "evidence_refs": (ev.evidence_id,),
+            "is_hardening_gap": True,
+        }
+    )
+    packets = run.packets(
+        {
+            "evidence_refs": [img.evidence_id, ev.evidence_id],
+            "findings": [{"title": "Configuration gap: missing CSP", "subagent_packet": pkt.model_dump(mode="json")}],
+        },
+        "https://example.test/",
+        "1440x900",
+    )
+    assert "sec:header-configuration-gap" in packets
+    assert packets["sec:header-configuration-gap"][0].verdict == "LEAD"
+
+    run.state["entries"]["sec:header-configuration-gap"] = {
+        "locations": {
+            "https://example.test/ (1440x900)": {
+                "packet": pkt.model_dump(mode="json"),
+                "finding": "Configuration gap: missing CSP",
+                "fix": "Set CSP",
+                "severity": "Low",
+                "decision": {"status": "CONFIRMED", "reproductions": "3/3"},
+            }
+        }
+    }
+    run.save()
+
+    res = run.retract_claim("sec:header-configuration-gap", reason="Header set by upstream proxy", by_agent="verifier")
+    assert res["status"] == "RETRACTED"
+    persisted = json.loads((run_dir / "precision_ledger.json").read_text(encoding="utf-8"))
+    loc_row = persisted["entries"]["sec:header-configuration-gap"]["locations"]["https://example.test/ (1440x900)"]
+    assert loc_row["decision"]["status"] == "RETRACTED"
+    assert any(r["pattern"] == "sec:header-configuration-gap" for r in persisted["rules"])
+    assert (run_dir / "learned_rules.json").is_file()
+
+    with pytest.raises(KeyError):
+        run.retract_claim("missing-key", reason="n/a")

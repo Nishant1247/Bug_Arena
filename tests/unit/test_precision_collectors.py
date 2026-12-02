@@ -289,8 +289,13 @@ def test_strict_precision_end_to_end_intermittent_retracted_and_report_build(
     assert result["report"]["retracted"][0]["root_cause_key"] == "ret1"
     assert len(result["report"]["learned_rules"]) >= 1
 
-    built = build_precision_report(run_dir, result, ["md", "json"])
+    built = build_precision_report(run_dir, result, ["md", "pdf"])
     md_text = Path(built["report_md"]).read_text(encoding="utf-8")
+    assert "**Competing hypotheses:**" in md_text
+    assert "**Subagent rationale:**" in md_text
+    assert "**Impact:**" in md_text
+    assert "**Suggested fix:**" not in md_text  # empty optional field omitted
+    assert '{"C1":' not in md_text  # calibration formatted as Markdown, not raw JSON
     for heading in (
         "## Confirmed findings",
         "## Intermittent",

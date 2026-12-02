@@ -1,9 +1,9 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-11-28T11:45:19+00:00`
+- **Generated (UTC):** `2026-12-02T14:45:57+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `upgrade/bugarena-agents` @ `8e5d54f`
-- **Tracked Files:** `218` across `24` audited areas
+- **Branch / HEAD:** `upgrade/bugarena-agents` @ `22aed28`
+- **Tracked Files:** `219` across `24` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
 ## Audit Verdict
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q -m "not slow and not browser"` | **PASS (192 passed, 6 deselected in 134.17s (0:02:14))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (196 passed, 6 deselected in 131.70s (0:02:11))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `24 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -72,7 +72,7 @@ Total registered tools: **38**
 | `browser` | 5 | YES | YES | - |
 | `config` | 1 | YES | YES | - |
 | `discovery` | 4 | YES | YES | - |
-| `docs` | 21 | YES | YES | - |
+| `docs` | 22 | YES | YES | - |
 | `evaluation` | 4 | YES | YES | - |
 | `inspect` | 6 | YES | YES | - |
 | `linking` | 2 | YES | YES | - |
@@ -96,6 +96,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `22aed28 feat(precision): wire site_audit MCP tools, reports, skills, and E2E tests`
 - `8e5d54f feat(precision): extend S1-S9 collectors, ledger sync, and strict QA runner`
 - `c3e61ca feat(precision): add S1-S9 roles, SubagentPacket schema, dedupe, verifier & quality gate`
 - `3166dae chore(watch): harden security, truth verification, and traceability`
@@ -107,19 +108,36 @@ No open audit findings detected in the current codebase.
 - `0a56805 feat(watch): add RunEventBus, RunController, RunPlanManager, and Vault locks`
 - `76623e0 docs: add Watch Mode Phase W0 diagnosis, tooling inventory, and W1 plan`
 - `d617c4a Merge remote-tracking branch 'origin/main' into upgrade/bugarena-agents`
-- `d6d78b9 docs: describe v2 browser audit upgrade and refresh validation`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
 M  .agents/skills/bugarena-repair/SKILL.md
+A  .agents/skills/precision-qa-auditor/SKILL.md
+M  .env.example
+M  .gitignore
+M  PROJECT_REPORT.md
+M  README.md
+M  docs/PRECISION_QA_PLAN.md
+M  docs/architecture.md
 M  docs/configuration.md
 M  docs/tools.md
+M  src/bugarena/agents/prompts/console_analyst.md
+M  src/bugarena/agents/prompts/dom_a11y_analyst.md
+M  src/bugarena/agents/prompts/network_analyst.md
+M  src/bugarena/agents/prompts/performance_memory_analyst.md
+M  src/bugarena/agents/prompts/precision_calculator.md
+M  src/bugarena/agents/prompts/responsive_analyst.md
+M  src/bugarena/agents/prompts/severity_calculator.md
+M  src/bugarena/agents/prompts/storage_security_analyst.md
+M  src/bugarena/agents/prompts/triage_reasoner.md
+M  src/bugarena/inspect/collectors.py
+M  src/bugarena/inspect/precision.py
+M  src/bugarena/inspect/runner.py
 M  src/bugarena/inspect/site_audit.py
 M  src/bugarena/reporting/v2_report.py
 M  src/bugarena/server.py
-M  tests/unit/test_inspect_engine.py
-A  tests/unit/test_precision_collectors.py
-?? bug_report_ecc/
+M  tests/unit/test_precision_collectors.py
+M  tests/unit/test_precision_qa.py
 ```
 
 ## How This Report Stays Updated

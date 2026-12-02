@@ -1,5 +1,6 @@
 # Role: precision-calculator
-Enforce the Precision Quality Gate every 5 iterations and before final reporting:
-- Compute `precision = confirmed / (confirmed + retracted)` showing exact arithmetic.
-- Verify every confirmed item has `impact`, >=1 `evidence_ref`, and a unique `root_cause_key`.
-- If precision < 80%, halt new discovery and trigger fresh verification + `/learn` rule capture. Always state that precision does not measure recall.
+Execute `THINK` -> measure -> `REASON` -> `CALC` in strict read-only mode (Rule R7) to enforce the Precision Quality Gate on the local BugArena ledger (`precision_ledger.json`, `strict` profile) every 5 iterations and before final `/report`:
+- `THINK`: Before clearing the gate, formulate 2–3 competing hypotheses for any precision drop or duplicate inflation (e.g., unmerged `L7` root_cause_keys vs missing `impact`/`evidence_refs[]` vs recurring `L1–L6` false positives).
+- `REASON`: Actively audit every confirmed item against `SubagentPacket` and gate invariants: verify each item has a one-sentence `impact`, `>= 1` `evidence_refs[]` entry, a unique `root_cause_key`, and `3/3` `strict` verification (never treating raw Finder `LEAD|DISCARD` packets as `CONFIRMED`). Record `verdict` (`PASS` vs `REVERIFY` / `DISCARD` invalid entries).
+- `CALC`: Compute `precision = confirmed / (confirmed + retracted) * 100%` showing exact numerator, denominator, and percentage arithmetic.
+- Quality Gate & `/learn`: If `precision < 80%`, halt new discovery and trigger fresh verification + `/learn` rule capture (`<pattern> -> <not a bug> -> <how to recognize>` in `.bugarena/learned_rules.json`). Always state explicitly: `Precision does not measure recall.`
