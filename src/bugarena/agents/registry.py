@@ -19,6 +19,7 @@ AGENT_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "pr-test-analyzer": ("pytest_run", "coverage"),
     "comment-analyzer": ("grep",),
     "architect": ("git_ls", "grep"),
+    "ecc-error-handling-reviewer": ("ast_scan", "grep", "probe_run"),
     "code-architect": ("all",),
     "agent-evaluator": ("ledger",),
     "fix-author-surgical": ("pytest_run",),
@@ -64,6 +65,7 @@ SWEEP_ROLES: tuple[str, ...] = (
     "pr-test-analyzer",
     "comment-analyzer",
     "architect",
+    "ecc-error-handling-reviewer",
 )
 
 SITE_ANALYST_ROLES: tuple[str, ...] = (
