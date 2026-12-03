@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 
 from bugarena.discovery.ast_analyzer import locate_faulty_ast_slice
+from bugarena.discovery.ecc_heuristics import detect_ecc_suspects
 from bugarena.discovery.log_parser import parse_python_traceback
 from bugarena.models.bug import BugSpec, FaultTrace, SuspectLocation
 from bugarena.sandbox.security import scrub_sensitive_data
@@ -197,6 +198,25 @@ class BugDiscoveryEngine:
 
             if len(suspects) >= max_candidates:
                 break
+
+        if len(suspects) < max_candidates:
+            ecc_suspects = detect_ecc_suspects(
+                self.repo_path,
+                max_candidates=max_candidates,
+                excluded_dirs=EXCLUDED_DIR_PARTS,
+            )
+            for ecc_suspect in ecc_suspects:
+                dedupe_key = (
+                    ecc_suspect.file_path,
+                    ecc_suspect.function_name,
+                    ecc_suspect.line_range,
+                )
+                if dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
+                suspects.append(ecc_suspect)
+                if len(suspects) >= max_candidates:
+                    break
 
         scrubbed_traces = [
             FaultTrace(
