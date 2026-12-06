@@ -162,7 +162,7 @@ class PageShield:
                 {
                     "frameId": frame_id,
                     "worldName": _ISOLATED_WORLD_NAME,
-                    "grantUniveralAccess": False,
+                    "grantUniversalAccess": False,
                 },
             )
             ctx_id = iso.get("executionContextId")

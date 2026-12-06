@@ -229,12 +229,16 @@ def _render_markdown(
 
 
 def _content_without_volatile_fields(text: str) -> list[str]:
-    return [
-        ln
-        for ln in text.splitlines()
-        if not ln.startswith("- **Generated (UTC):**")
-        and "| `pytest" not in ln
-    ]
+    out: list[str] = []
+    for ln in text.splitlines():
+        if ln.startswith("- **Generated (UTC):**"):
+            continue
+        if "| `pytest" in ln:
+            # Preserve PASS/FAIL verdict while ignoring timing jitter
+            out.append("**PASS" if "**PASS" in ln else "**FAIL" if "**FAIL" in ln else ln)
+            continue
+        out.append(ln)
+    return out
 
 
 def generate_project_report(
@@ -263,7 +267,7 @@ def generate_project_report(
         pytest_rc: int | None = None
         pytest_summary = "skipped"
     else:
-        pytest_rc, pytest_out = _run_cmd(pytest_args, repo, timeout=240.0)
+        pytest_rc, pytest_out = _run_cmd(pytest_args, repo, timeout=420.0)
         last_line = [ln.strip() for ln in pytest_out.splitlines() if ln.strip()]
         pytest_summary = last_line[-1] if last_line else f"exit {pytest_rc}"
 

@@ -69,14 +69,14 @@ def test_scrub_sensitive_data():
         "Key: AIzaSyD12345678901234567890123456789012\n"
         "Groq: gsk_123456789012345678901234567890123456789012345678\n"
         "Bearer: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.t-ID\n"
-        "User file: C:\\Users\\nisha\\AppData\\Local\\secret.py\n"
+        "User file: C:\\Users\\alice\\AppData\\Local\\secret.py\n"
     )
     scrubbed = scrub_sensitive_data(raw_output, sensitive_patterns=["ghp_secret12345678"])
     assert "ghp_secret12345678" not in scrubbed
     assert "AIzaSyD" not in scrubbed
     assert "gsk_12345" not in scrubbed
     assert "eyJhbGciOi" not in scrubbed
-    assert "nisha" not in scrubbed
+    assert "alice" not in scrubbed
     assert "[REDACTED_GEMINI_KEY]" in scrubbed
     assert "[REDACTED_GROQ_KEY]" in scrubbed
     assert "[REDACTED_TOKEN]" in scrubbed
@@ -128,3 +128,59 @@ def test_docstring_injection_sanitization():
         and node.func.attr == "system"
         for node in ast.walk(tree)
     )
+
+
+def test_bug_reproduce_rejects_traversal_suspect_file(tmp_path):
+    from bugarena.services.repair_workflow import handle_bug_reproduce
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(SecurityViolationError):
+        handle_bug_reproduce(
+            repo_path=str(repo),
+            suspect_file="../../outside.py",
+            bug_description="traversal attempt",
+        )
+
+
+def test_inspect_panel_checks_policy_before_robots_fetch(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from bugarena.browser import AuthorizationError
+    from bugarena.inspect.site_audit import SiteAuditCoordinator
+
+    coord = SiteAuditCoordinator()
+    run_id = "run_sec_ssrf_check"
+    conf = coord.sessions.session_confirm(
+        {
+            "run_id": run_id,
+            "site_url": "https://example.com",
+            "authorization": "own",
+            "browsers": ["chrome"],
+            "watch_mode": "headless",
+            "run_dir": str(tmp_path / "run"),
+        }
+    )
+    assert conf["session_token"]
+    fake_browser = MagicMock(name="chrome", found=True, executable="chrome")
+    fake_browser.name = "chrome"
+
+    async def _run():
+        with (
+            patch("bugarena.inspect.site_audit.discover_browsers", return_value=[fake_browser]),
+            patch(
+                "bugarena.inspect.site_audit.collect_robots_and_sitemap",
+                new_callable=AsyncMock,
+            ) as mock_collect,
+        ):
+            with pytest.raises(AuthorizationError):
+                await coord.inspect_panel(
+                    run_id=run_id,
+                    browser="chrome",
+                    panel="console",
+                    args={"url": "https://evil.other.example/admin"},
+                )
+            mock_collect.assert_not_awaited()
+
+    asyncio.run(_run())

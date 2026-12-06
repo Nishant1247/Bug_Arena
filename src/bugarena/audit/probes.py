@@ -2,32 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from bugarena.core.process import kill_process_tree as _kill_process_tree
+from bugarena.core.redaction import scrub_sensitive_data
 from bugarena.models.repro import ExecutionOutcome
 from bugarena.sandbox.manager import EphemeralSandboxManager
-from bugarena.sandbox.security import scrub_sensitive_data
-
-
-def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
-    """Terminate a timed-out subprocess and its child process tree."""
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    else:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except OSError:
-            proc.kill()
 
 
 def _minimal_probe_env(sandbox_path: Path) -> dict[str, str]:
@@ -104,10 +89,12 @@ def run_isolated_probe(
             exit_code = proc.returncode if proc.returncode is not None else -1
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_process_tree(proc)
+            _kill_process_tree(proc, wait_timeout=None)
             try:
                 stdout, stderr = proc.communicate(timeout=2.0)
             except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
                 stdout, stderr = "", "Timed out and killed process tree."
             exit_code = -1
 

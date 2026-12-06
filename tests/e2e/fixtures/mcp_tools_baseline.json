@@ -1,0 +1,1675 @@
+{
+  "count": 38,
+  "tools": [
+    {
+      "name": "bug_detect",
+      "title": null,
+      "description": "Analyze an error log or traceback, map AST scopes, and locate suspect bug positions.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "error_log": {
+            "title": "Error Log",
+            "type": "string"
+          },
+          "hint": {
+            "default": "",
+            "title": "Hint",
+            "type": "string"
+          },
+          "max_candidates": {
+            "default": 3,
+            "title": "Max Candidates",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo_path",
+          "error_log"
+        ],
+        "title": "bug_detectArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "bug_detectDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "bug_reproduce",
+      "title": null,
+      "description": "Synthesize a minimal pytest reproduction test and verify Red-baseline failure in an isolated sandbox.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "suspect_file": {
+            "title": "Suspect File",
+            "type": "string"
+          },
+          "bug_description": {
+            "title": "Bug Description",
+            "type": "string"
+          },
+          "function_name": {
+            "default": "",
+            "title": "Function Name",
+            "type": "string"
+          },
+          "call_expr": {
+            "default": "",
+            "title": "Call Expr",
+            "type": "string"
+          },
+          "expected_behavior": {
+            "default": "",
+            "title": "Expected Behavior",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_path",
+          "suspect_file",
+          "bug_description"
+        ],
+        "title": "bug_reproduceArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "bug_reproduceDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "agent_fix_tournament",
+      "title": null,
+      "description": "Register, validate, or generate competing candidate patches across bug-fixing personas.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "repro_test_file": {
+            "title": "Repro Test File",
+            "type": "string"
+          },
+          "candidate_patches_raw": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Candidate Patches Raw",
+            "type": "array"
+          },
+          "auto_generate": {
+            "default": false,
+            "title": "Auto Generate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo_path",
+          "repro_test_file",
+          "candidate_patches_raw"
+        ],
+        "title": "agent_fix_tournamentArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "agent_fix_tournamentDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "evaluate_patches",
+      "title": null,
+      "description": "Evaluate tournament candidate patches in isolated sandboxes for Red-to-Green, regressions, AST syntax, and CC delta.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "tournament_id": {
+            "title": "Tournament Id",
+            "type": "string"
+          },
+          "repro_test_file": {
+            "title": "Repro Test File",
+            "type": "string"
+          },
+          "repro_code": {
+            "title": "Repro Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_path",
+          "tournament_id",
+          "repro_test_file",
+          "repro_code"
+        ],
+        "title": "evaluate_patchesArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "evaluate_patchesDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "generate_fix_report",
+      "title": null,
+      "description": "Generate a tournament diagnostic report in markdown, json, or diff format and optionally save it inside repo_path.",
+      "input_schema": {
+        "properties": {
+          "tournament_id": {
+            "title": "Tournament Id",
+            "type": "string"
+          },
+          "format": {
+            "default": "markdown",
+            "title": "Format",
+            "type": "string"
+          },
+          "output_file": {
+            "default": "",
+            "title": "Output File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tournament_id"
+        ],
+        "title": "generate_fix_reportArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "generate_fix_reportDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "generate_bug_report",
+      "title": null,
+      "description": "Generate and save a standalone Markdown diagnostic report covering suspects, traces, and reproduction status.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "error_log": {
+            "title": "Error Log",
+            "type": "string"
+          },
+          "bug_description": {
+            "default": "",
+            "title": "Bug Description",
+            "type": "string"
+          },
+          "hint": {
+            "default": "",
+            "title": "Hint",
+            "type": "string"
+          },
+          "output_file": {
+            "default": "",
+            "title": "Output File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_path",
+          "error_log"
+        ],
+        "title": "generate_bug_reportArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "generate_bug_reportDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "bugarena_autonomous_repair",
+      "title": null,
+      "description": "Run the end-to-end autonomous repair lifecycle: detect, reproduce, tournament, evaluate, and report.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "error_log": {
+            "title": "Error Log",
+            "type": "string"
+          },
+          "bug_description": {
+            "title": "Bug Description",
+            "type": "string"
+          },
+          "candidate_patches_raw": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Candidate Patches Raw",
+            "type": "array"
+          },
+          "hint": {
+            "default": "",
+            "title": "Hint",
+            "type": "string"
+          },
+          "call_expr": {
+            "default": "",
+            "title": "Call Expr",
+            "type": "string"
+          },
+          "expected_behavior": {
+            "default": "",
+            "title": "Expected Behavior",
+            "type": "string"
+          },
+          "output_report_file": {
+            "default": "",
+            "title": "Output Report File",
+            "type": "string"
+          },
+          "auto_generate": {
+            "default": false,
+            "title": "Auto Generate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo_path",
+          "error_log",
+          "bug_description",
+          "candidate_patches_raw"
+        ],
+        "title": "bugarena_autonomous_repairArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "bugarena_autonomous_repairDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "audit_start",
+      "title": null,
+      "description": "Initialize a multi-agent read-only or fix audit run and return its run_id.",
+      "input_schema": {
+        "properties": {
+          "repo_path": {
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "mode": {
+            "default": "read_only",
+            "title": "Mode",
+            "type": "string"
+          },
+          "max_rounds": {
+            "default": 6,
+            "title": "Max Rounds",
+            "type": "integer"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
+          }
+        },
+        "required": [
+          "repo_path"
+        ],
+        "title": "audit_startArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "audit_startDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "audit_round",
+      "title": null,
+      "description": "Execute one multi-agent sweep, independent verification, dedupe, and coverage round.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "auto_generate": {
+            "default": false,
+            "title": "Auto Generate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "audit_roundArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "audit_roundDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "audit_status",
+      "title": null,
+      "description": "Return ledger counts, coverage percentage, and stop-condition state for an audit run.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "audit_statusArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "audit_statusDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "finding_verify",
+      "title": null,
+      "description": "Force independent second-agent dynamic re-verification of one ledger finding.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "finding_id": {
+            "title": "Finding Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "finding_id"
+        ],
+        "title": "finding_verifyArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "finding_verifyDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "audit_report",
+      "title": null,
+      "description": "Generate an evidence-graded audit report; output_file is confined by validate_safe_path.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "format": {
+            "default": "markdown",
+            "title": "Format",
+            "type": "string"
+          },
+          "output_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output File"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "audit_reportArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "audit_reportDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "fix_loop_start",
+      "title": null,
+      "description": "Execute test-first fix evaluation over confirmed ledger findings (LLM generation gated by auto_generate).",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "finding_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Ids"
+          },
+          "auto_generate": {
+            "default": false,
+            "title": "Auto Generate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "fix_loop_startArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "fix_loop_startDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "session_prepare",
+      "title": null,
+      "description": "Detect installed Chrome/Brave/Helium browsers, check API key presence, and return the 13-question pre-start gate without launching any browser.",
+      "input_schema": {
+        "properties": {
+          "user_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Hint"
+          }
+        },
+        "title": "session_prepareArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "session_prepareDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "session_confirm",
+      "title": null,
+      "description": "Validate questionnaire answers, request IDE browser permission when omitted, enforce passive mode when unauthorized, write scope_and_authorization.md, and issue a session token.",
+      "input_schema": {
+        "properties": {
+          "answers": {
+            "additionalProperties": true,
+            "title": "Answers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "session_confirmArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "session_confirmDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "site_audit_start",
+      "title": null,
+      "description": "Start a site audit. Set precision_profile to strict, standard, or minimal for one read-only background Chrome QA iteration.",
+      "input_schema": {
+        "$defs": {
+          "PrecisionProfile": {
+            "enum": [
+              "strict",
+              "standard",
+              "minimal"
+            ],
+            "title": "PrecisionProfile",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "title": "Session Token",
+            "type": "string"
+          },
+          "headless": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Headless"
+          },
+          "panels": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "default": "all",
+            "title": "Panels"
+          },
+          "watch_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Watch Mode"
+          },
+          "precision_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrecisionProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_iterations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Iterations"
+          }
+        },
+        "required": [
+          "url",
+          "run_id",
+          "session_token"
+        ],
+        "title": "site_audit_startArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "site_audit_startDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "site_audit_round",
+      "title": null,
+      "description": "Advance an authorized site audit by one round. Precision runs retain their profile and route queue.",
+      "input_schema": {
+        "$defs": {
+          "PrecisionProfile": {
+            "enum": [
+              "strict",
+              "standard",
+              "minimal"
+            ],
+            "title": "PrecisionProfile",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "headless": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Headless"
+          },
+          "panels": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "default": "all",
+            "title": "Panels"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          },
+          "watch_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Watch Mode"
+          },
+          "precision_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrecisionProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_iterations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Iterations"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "site_audit_roundArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "site_audit_roundDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "site_audit_status",
+      "title": null,
+      "description": "Return confirmed/retracted/rejected claim counts, vault integrity, and details for a site_audit run_id.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "site_audit_statusArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "site_audit_statusDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "browser_cursor_list",
+      "title": null,
+      "description": "List live or registered [mcp_<browser>] cursor workers, PIDs, ports, and states for a run_id.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "browser_cursor_listArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "browser_cursor_listDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "inspect_panel",
+      "title": null,
+      "description": "Run targeted DevTools panel inspection (Elements, Console, Network, Application, Performance/Sensors) on one granted browser.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          },
+          "panel": {
+            "title": "Panel",
+            "type": "string"
+          },
+          "args": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Args"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "browser",
+          "panel"
+        ],
+        "title": "inspect_panelArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "inspect_panelDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "project_audit_start",
+      "title": null,
+      "description": "Run a read-only project audit and optionally link site stack frames to local source files via source maps.",
+      "input_schema": {
+        "properties": {
+          "project_path": {
+            "title": "Project Path",
+            "type": "string"
+          },
+          "site_run_id": {
+            "default": "",
+            "title": "Site Run Id",
+            "type": "string"
+          },
+          "mode": {
+            "default": "read_only",
+            "title": "Mode",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_path"
+        ],
+        "title": "project_audit_startArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "project_audit_startDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "report_build",
+      "title": null,
+      "description": "Build Section 1 & 12 REPORT.md, Chromium REPORT.pdf, report.json, per-finding folders, and unverified_leads.md from CONFIRMED claims only.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "formats": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Formats"
+          },
+          "use_llm_analysis": {
+            "default": false,
+            "title": "Use Llm Analysis",
+            "type": "boolean"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "report_buildArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "report_buildDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "verify_pack_build",
+      "title": null,
+      "description": "Build standalone verification pack (verify/verify.py stdlib-only, VERIFY_PROMPT.md, claims.json, README.txt) for an audit run folder.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "verify_pack_buildArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "verify_pack_buildDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "claim_retract",
+      "title": null,
+      "description": "Retract a claim from an audit run; entries are preserved permanently in agents/corrections_log.md and raise self-correction honesty score.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "claim_id": {
+            "title": "Claim Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "agent_name": {
+            "default": "self",
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "claim_id",
+          "reason"
+        ],
+        "title": "claim_retractArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "claim_retractDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "agent_scoreboard",
+      "title": null,
+      "description": "Return agent honesty, precision, Brier calibration, self-correction rate, and quarantine status for a run or cumulative scoreboard.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "title": "agent_scoreboardArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "agent_scoreboardDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "merge_both_skills",
+      "title": null,
+      "description": "Quarantine, security-scan, compatibility-test, and merge an external bug-detecting skill while keeping BugArena as immutable primary MCP.",
+      "input_schema": {
+        "properties": {
+          "skill_source": {
+            "title": "Skill Source",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "dry_run": {
+            "default": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "approved": {
+            "default": false,
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "output_root": {
+            "default": "merged",
+            "title": "Output Root",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_source"
+        ],
+        "title": "merge_both_skillsArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "merge_both_skillsDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "watch_open",
+      "title": null,
+      "description": "Start/open the authenticated local Watch Mode live dashboard and return its single-use bootstrap URL.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "open_browser": {
+            "default": true,
+            "title": "Open Browser",
+            "type": "boolean"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "watch_openArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "watch_openDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_pause",
+      "title": null,
+      "description": "Pause a running Watch Mode site audit at the next step boundary.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "run_pauseArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_pauseDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_resume",
+      "title": null,
+      "description": "Resume a paused Watch Mode site audit into autopilot execution.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "run_resumeArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_resumeDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_step",
+      "title": null,
+      "description": "Execute exactly one planned step when Watch Mode is paused or stepping.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "run_stepArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_stepDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_stop",
+      "title": null,
+      "description": "Stop a running Watch Mode site audit cleanly and release active controls.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "run_stopArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_stopDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_speed",
+      "title": null,
+      "description": "Set Watch Mode slow-motion factor between 1.0x and 10.0x.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "factor": {
+            "title": "Factor",
+            "type": "number"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "factor"
+        ],
+        "title": "run_speedArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_speedDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "plan_get",
+      "title": null,
+      "description": "Return planned Watch Mode steps with rationale, estimated time, dependencies, required flags, and optimization suggestions.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "plan_getArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "plan_getDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "plan_edit",
+      "title": null,
+      "description": "Skip, remove, restore, reorder, or narrow Watch Mode plan steps; locks required steps and rejects scope widening without re-authorization.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "edits": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Edits"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "edits"
+        ],
+        "title": "plan_editArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "plan_editDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_mode",
+      "title": null,
+      "description": "Switch Watch Mode interaction mode between 'view_only' and 'co_pilot'.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "mode"
+        ],
+        "title": "run_modeArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_modeDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_note",
+      "title": null,
+      "description": "Append an authenticated user observation or note to the hash-chained Watch Mode event log.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "text"
+        ],
+        "title": "run_noteArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_noteDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "window_layout",
+      "title": null,
+      "description": "Change Watch Mode cursor window tiling layout ('tile_primary', 'secondary', or 'cascade') and persist preference.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "layout": {
+            "title": "Layout",
+            "type": "string"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "layout"
+        ],
+        "title": "window_layoutArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "window_layoutDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    },
+    {
+      "name": "run_events",
+      "title": null,
+      "description": "Poll hash-chained Watch Mode events emitted since event sequence number `since`.",
+      "input_schema": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "since": {
+            "default": 0,
+            "title": "Since",
+            "type": "integer"
+          },
+          "session_token": {
+            "default": "",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "run_eventsArguments",
+        "type": "object"
+      },
+      "execution": null,
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_eventsDictOutput",
+        "type": "object"
+      },
+      "icons": null,
+      "annotations": null,
+      "meta": null
+    }
+  ]
+}

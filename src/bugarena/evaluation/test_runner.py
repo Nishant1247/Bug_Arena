@@ -6,15 +6,18 @@ import ast
 import concurrent.futures
 import os
 import re
+import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal
 
+from bugarena.core.diff import extract_modified_files
 from bugarena.evaluation.ast_metrics import calculate_cyclomatic_delta
 from bugarena.evaluation.scorer import compute_patch_score
 from bugarena.models.agent import CandidatePatch
 from bugarena.models.repro import ExecutionOutcome, ReproTestSpec
-from bugarena.models.tournament import PatchEvaluation
+from bugarena.models.tournament import EvidenceRecord, PatchEvaluation
 from bugarena.sandbox.manager import EphemeralSandboxManager
 from bugarena.sandbox.runner import run_sandboxed_command
 from bugarena.sandbox.security import (
@@ -23,27 +26,15 @@ from bugarena.sandbox.security import (
     validate_pytest_target,
     validate_safe_path,
 )
-from bugarena.tournament.patch_parser import _parse_header_path
+from bugarena.tournament.patch_parser import PatchValidationError
 
 
 def _extract_modified_py_files(diff_text: str) -> list[str]:
     """Extract unique normalized relative paths of modified .py files from a unified diff."""
-    lines = diff_text.replace("\r\n", "\n").splitlines()
-    files: list[str] = []
-    i = 0
-    while i < len(lines):
-        if (
-            lines[i].startswith("--- ")
-            and i + 1 < len(lines)
-            and lines[i + 1].startswith("+++ ")
-        ):
-            new_rel = _parse_header_path(lines[i + 1][4:], "b/")
-            if new_rel != "/dev/null" and new_rel.endswith(".py") and new_rel not in files:
-                files.append(new_rel)
-            i += 2
-        else:
-            i += 1
-    return files
+    try:
+        return extract_modified_files(diff_text, suffix=".py", include_deleted=False)
+    except ValueError as exc:
+        raise PatchValidationError(str(exc)) from exc
 
 
 def _parse_pytest_counts(outcome: ExecutionOutcome) -> tuple[int, int]:
@@ -73,6 +64,35 @@ def _parse_pytest_counts(outcome: ExecutionOutcome) -> tuple[int, int]:
         regs = 1
         total = max(1, total)
     return regs, max(total, regs)
+
+
+def _has_complete_evidence(evidence: EvidenceRecord | None) -> bool:
+    """Return True iff executed sandbox evidence has non-empty files_read, commands_run, and observed_output."""
+    if evidence is None:
+        return False
+    return bool(
+        evidence.files_read
+        and evidence.commands_run
+        and evidence.observed_output.strip()
+    )
+
+
+def _apply_evidence_gate(
+    evaluation: PatchEvaluation,
+    evidence: EvidenceRecord | None,
+) -> PatchEvaluation:
+    """Attach sandbox evidence and enforce the Gravitas verification_status gate."""
+    status: Literal["verified", "unverified"] = (
+        "verified"
+        if not evaluation.disqualified and _has_complete_evidence(evidence)
+        else "unverified"
+    )
+    return evaluation.model_copy(
+        update={
+            "verification_status": status,
+            "evidence": evidence,
+        }
+    )
 
 
 class PatchEvaluator:
@@ -132,11 +152,14 @@ class PatchEvaluator:
 
                 # 3. Hard AST/Syntax Gate & Cyclomatic Complexity Delta across modified .py files
                 delta_cc = 0
+                files_read: list[str] = []
                 for rel_py in _extract_modified_py_files(cand.diff):
                     orig_p = self.base_repo_path / rel_py
                     patched_p = sandbox_path / rel_py
                     if not patched_p.is_file():
                         continue
+                    if rel_py not in files_read:
+                        files_read.append(rel_py)
                     orig_src = orig_p.read_text(encoding="utf-8", errors="replace") if orig_p.is_file() else ""
                     new_src = patched_p.read_text(encoding="utf-8", errors="replace")
                     try:
@@ -156,31 +179,62 @@ class PatchEvaluator:
                             disqualification_reason=f"Syntax/AST gate failed in '{rel_py}': {exc}",
                         )
 
+                if repro_spec.test_file_path not in files_read:
+                    files_read.append(repro_spec.test_file_path)
+
                 # 4. Run reproduction test
+                repro_args = [
+                    self.python_executable,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "--",
+                    repro_spec.test_file_path,
+                ]
                 repro_outcome = run_sandboxed_command(
                     workspace=sandbox_path,
-                    args=[self.python_executable, "-m", "pytest", "-q", "--", repro_spec.test_file_path],
+                    args=repro_args,
                     timeout_seconds=timeout_seconds,
                     env_override={"PYTHONPATH": "."},
                 )
                 repro_passed = repro_outcome.exit_code == 0 and not repro_outcome.timed_out
 
                 # 5. Run regression suite (excluding the repro test itself)
+                reg_args = [
+                    self.python_executable,
+                    "-m",
+                    "pytest",
+                    f"--ignore={repro_spec.test_file_path}",
+                    "-q",
+                    "--",
+                    self.regression_test_dir,
+                ]
                 reg_outcome = run_sandboxed_command(
                     workspace=sandbox_path,
-                    args=[
-                        self.python_executable,
-                        "-m",
-                        "pytest",
-                        f"--ignore={repro_spec.test_file_path}",
-                        "-q",
-                        "--",
-                        self.regression_test_dir,
-                    ],
+                    args=reg_args,
                     timeout_seconds=timeout_seconds,
                     env_override={"PYTHONPATH": "."},
                 )
                 regressions, total_tests = _parse_pytest_counts(reg_outcome)
+
+                raw_output_parts: list[str] = []
+                if repro_outcome.stdout or repro_outcome.stderr:
+                    raw_output_parts.append(
+                        f"[repro]\n{repro_outcome.stdout}\n{repro_outcome.stderr}".strip()
+                    )
+                if reg_outcome.stdout or reg_outcome.stderr:
+                    raw_output_parts.append(
+                        f"[regression]\n{reg_outcome.stdout}\n{reg_outcome.stderr}".strip()
+                    )
+                observed_output = scrub_sensitive_data(
+                    "\n\n".join(raw_output_parts), base_dir=sandbox_path
+                ).strip()
+
+                evidence = EvidenceRecord(
+                    files_read=tuple(files_read),
+                    commands_run=(shlex.join(repro_args), shlex.join(reg_args)),
+                    observed_output=observed_output,
+                )
 
                 eval_record = compute_patch_score(
                     candidate_id=cand.candidate_id,
@@ -191,28 +245,51 @@ class PatchEvaluator:
                     cyclomatic_delta=delta_cc,
                 )
                 if reg_outcome.timed_out and not eval_record.disqualified:
-                    return eval_record.model_copy(
+                    eval_record = eval_record.model_copy(
                         update={
                             "score": 0.0,
                             "disqualified": True,
                             "disqualification_reason": "Regression test suite timed out.",
                         }
                     )
-                return eval_record
+                return _apply_evidence_gate(eval_record, evidence)
 
         if not candidates:
             return [], None
 
         workers = max(1, min(max_workers, os.cpu_count() or 2, len(candidates)))
         evaluations: list[PatchEvaluation] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        not_done: set[concurrent.futures.Future[PatchEvaluation]] = set()
+        try:
             future_map = {pool.submit(_evaluate_one, cand): cand for cand in candidates}
-            done, _not_done = concurrent.futures.wait(
+            done, not_done = concurrent.futures.wait(
                 future_map.keys(), timeout=total_deadline_seconds
             )
             for fut, cand in future_map.items():
                 if fut in done:
-                    evaluations.append(fut.result())
+                    try:
+                        evaluations.append(fut.result())
+                    except Exception as exc:  # noqa: BLE001
+                        clean_err = scrub_sensitive_data(
+                            str(exc), base_dir=self.base_repo_path
+                        ).strip()
+                        evaluations.append(
+                            PatchEvaluation(
+                                candidate_id=cand.candidate_id,
+                                repro_passed=False,
+                                regressions_count=0,
+                                total_regressions_checked=0,
+                                diff_churn=cand.lines_added + cand.lines_deleted,
+                                cyclomatic_delta=0,
+                                mutation_kill_ratio=None,
+                                score=0.0,
+                                disqualified=True,
+                                disqualification_reason=(
+                                    f"Evaluation worker error: {clean_err or type(exc).__name__}"
+                                ),
+                            )
+                        )
                 else:
                     fut.cancel()
                     evaluations.append(
@@ -229,7 +306,25 @@ class PatchEvaluator:
                             disqualification_reason="Evaluation exceeded total tournament deadline.",
                         )
                     )
+        finally:
+            if not_done:
+                pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                pool.shutdown(wait=True)
 
-        ranked = sorted(evaluations, key=lambda e: e.score, reverse=True)
-        champion_id = next((e.candidate_id for e in ranked if not e.disqualified), None)
+        gated_evaluations = [
+            e.model_copy(update={"verification_status": "unverified"})
+            if e.verification_status == "verified" and not _has_complete_evidence(e.evidence)
+            else e
+            for e in evaluations
+        ]
+        ranked = sorted(gated_evaluations, key=lambda e: e.score, reverse=True)
+        champion_id = next(
+            (
+                e.candidate_id
+                for e in ranked
+                if not e.disqualified and e.verification_status == "verified"
+            ),
+            None,
+        )
         return ranked, champion_id

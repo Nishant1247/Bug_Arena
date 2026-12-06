@@ -167,17 +167,10 @@ class AgentRunner:
 
     async def _call_dispatcher_text(self, spec: AgentSpec, prompt: str) -> str:
         model = spec.model_pref or "gemini"
-        if "gemini" in model.lower() or "gemma" in model.lower():
-            _d, text = await self.dispatcher._call_gemini(model, spec.role_prompt, prompt)
-            return text
-        if "deepseek" in model.lower():
-            _d, text = await self.dispatcher._call_deepseek(model, spec.role_prompt, prompt)
-            return text
-        if "groq" in model.lower() or "qwen" in model.lower() or "llama" in model.lower():
-            _d, text = await self.dispatcher._call_groq(model, spec.role_prompt, prompt)
-            return text
-        if "ollama" in model.lower():
-            _d, text = await self.dispatcher._call_ollama(model, spec.role_prompt, prompt)
-            return text
-        _d, text = await self.dispatcher._call_openai(model, spec.role_prompt, prompt)
+        _diff, text = await self.dispatcher._route_model(
+            model,
+            spec.role_prompt,
+            prompt,
+            timeout_seconds=spec.timeout,
+        )
         return text

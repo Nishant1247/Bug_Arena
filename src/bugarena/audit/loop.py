@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import subprocess
-import tempfile
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,6 +26,7 @@ from bugarena.audit.ledger import Finding, FindingLedger, FindingState
 from bugarena.audit.report import generate_audit_report
 from bugarena.audit.tools import tool_git_ls
 from bugarena.audit.verify import verify_finding
+from bugarena.core.atomic_io import atomic_write_text
 
 if TYPE_CHECKING:
     from bugarena.agents.runner import AgentLLMCaller
@@ -90,6 +90,65 @@ def _ledger_digest(ledger: FindingLedger) -> str:
     return json.dumps(summary, sort_keys=True)
 
 
+def _covered_static_areas(
+    results: Sequence[Any],
+    coverage: CoverageMatrix,
+) -> set[str]:
+    """Determine which coverage areas were actually inspected by succeeded agents."""
+    covered: set[str] = set()
+    all_areas = {area.area for area in coverage.areas}
+    if not all_areas:
+        return covered
+
+    src_areas = {
+        area.area
+        for area in coverage.areas
+        if any(f.startswith("src/") for f in area.files)
+    }
+    py_areas = {
+        area.area
+        for area in coverage.areas
+        if any(f.endswith(".py") for f in area.files)
+    }
+    ruff_areas = {
+        area.area
+        for area in coverage.areas
+        if any(f.startswith(("src/", "tests/", "scripts/")) for f in area.files)
+    }
+
+    for res in results:
+        if getattr(res, "error", None) is not None or getattr(res, "invalid_json_error", False):
+            continue
+        agent_name = getattr(res, "agent_name", "")
+        tools = set(getattr(res, "tool_calls", ()) or ())
+
+        if agent_name == "comment-analyzer" or "all" in tools:
+            covered.update(all_areas)
+            continue
+        if "ruff_json" in tools:
+            covered.update(ruff_areas)
+        if "radon_cc" in tools or agent_name in (
+            "code-reviewer",
+            "security-reviewer",
+            "silent-failure-hunter",
+            "ecc-error-handling-reviewer",
+        ):
+            covered.update(src_areas)
+        if "ast_scan" in tools:
+            if agent_name == "type-design-analyzer":
+                covered.update({"models", "providers"} & all_areas)
+            elif agent_name == "ecc-error-handling-reviewer":
+                covered.update(src_areas)
+            else:
+                covered.update(py_areas)
+        if agent_name == "architect":
+            covered.update({"server"} & all_areas)
+        if agent_name == "pr-test-analyzer":
+            covered.update({"tests"} & all_areas)
+
+    return covered & all_areas
+
+
 class LoopOperator:
     """Orchestrates multi-round specialist sweeps, independent verification, dedupe, and reporting."""
 
@@ -109,17 +168,7 @@ class LoopOperator:
 
     @staticmethod
     def _atomic_write_json(target: Path, payload: str) -> Path:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".state_", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-            os.replace(tmp_name, target)
-        except Exception:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-            raise
-        return target
+        return atomic_write_text(target, payload, prefix=".state_")
 
     def _find_run_dir(self, run_id: str, repo_hint: Path | str | None = None) -> Path:
         if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or run_id.startswith("-"):
@@ -287,9 +336,9 @@ class LoopOperator:
             elif updated.state == FindingState.DISMISSED and before_state != FindingState.DISMISSED:
                 dismissed_this_round += 1
 
-        # Update coverage matrix across every discovered area (all areas read during full sweep)
-        for area in coverage.areas:
-            coverage = mark_area_coverage(coverage, area.area, static_read=True)
+        # Update coverage matrix only for areas covered by succeeded agents or findings
+        for area_name in sorted(_covered_static_areas(results, coverage)):
+            coverage = mark_area_coverage(coverage, area_name, static_read=True)
         for f in ledger.findings:
             f_area = classify_area(f.location.file)
             coverage = mark_area_coverage(

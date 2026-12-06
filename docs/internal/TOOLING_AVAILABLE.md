@@ -8,15 +8,15 @@ Generated: 2026-11-27
 
 ## 2. Superpowers Skills
 - **Installed & Inspected:**
-  - `superpowers:brainstorming` (`C:\Users\nisha\.gemini\config\plugins\superpowers\skills\brainstorming\SKILL.md`)
-  - `superpowers:writing-plans` (`C:\Users\nisha\.gemini\config\plugins\superpowers\skills\writing-plans\SKILL.md`)
+  - `superpowers:brainstorming` (`~/.gemini/config\plugins\superpowers\skills\brainstorming\SKILL.md`)
+  - `superpowers:writing-plans` (`~/.gemini/config\plugins\superpowers\skills\writing-plans\SKILL.md`)
   - `superpowers:test-driven-development`
   - `superpowers:systematic-debugging`
   - `superpowers:verification-before-completion`
 - **Role in Watch Mode:** Used for Phase W1 design decomposition (`docs/WATCH_PLAN.md`), strict Red -> Green -> Refactor TDD per module, and verification-before-completion gating.
 
 ## 3. Ponytail
-- **Installed & Inspected:** `ponytail-help` (`C:\Users\nisha\.gemini\config\plugins\ponytail\skills\ponytail-help\SKILL.md`) & `ponytail/rules/AGENTS.md`.
+- **Installed & Inspected:** `ponytail-help` (`~/.gemini/config\plugins\ponytail\skills\ponytail-help\SKILL.md`) & `ponytail/rules/AGENTS.md`.
 - **Actual Purpose (verified from docs):** Enforces minimal complete diffs ("least new code", reuse existing platform/project helpers, avoid unnecessary abstractions/dependencies, leave one small test per non-trivial branch/parser, mark known-limit shortcuts with `shortcut:`, and explicitly state what was skipped + risks). Does **not** perform security/truth auditing on its own.
 
 ## 4. Context-Mode

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
+
+from bugarena.core.atomic_io import atomic_write_json
 
 
 class ModuleCoverage(BaseModel):
@@ -72,6 +71,7 @@ AREA_PREFIX_RULES: tuple[tuple[str, str], ...] = (
     (".githooks/", "scripts"),
     ("tests/", "tests"),
     ("pyproject.toml", "packaging"),
+    ("LICENSE", "packaging"),
     (".gitignore", "packaging"),
     (".env.example", "packaging"),
     ("README.md", "docs"),
@@ -108,12 +108,12 @@ def build_coverage_matrix(
     repo = Path(repo_path).resolve()
     area_files: dict[str, list[str]] = {}
     test_files_lower: list[str] = []
-    test_contents_lower: list[str] = []
+    test_file_paths: list[Path] = []
 
     for f in tracked_files:
         norm = f.replace("\\", "/")
         if (
-            norm.startswith((".bugarena/", "bug-report", "bug_report", ".venv/", ".git/"))
+            norm.startswith((".bugarena/", ".venv/", ".git/"))
             or "/__pycache__/" in norm
         ):
             continue
@@ -121,7 +121,7 @@ def build_coverage_matrix(
             test_files_lower.append(norm.lower())
             tp = repo / norm
             if tp.is_file():
-                test_contents_lower.append(tp.read_text(encoding="utf-8", errors="ignore").lower())
+                test_file_paths.append(tp)
         area = classify_area(norm)
         area_files.setdefault(area, []).append(norm)
 
@@ -133,45 +133,67 @@ def build_coverage_matrix(
         if getattr(finding, "evidence_type", "") == "DYNAMIC":
             area_dynamic.add(f_area)
 
-    areas: list[ModuleCoverage] = []
-    for area_name in sorted(area_files):
+    area_names = sorted(area_files)
+    area_entries: dict[str, ModuleCoverage] = {}
+    unresolved: dict[str, tuple[str, ...]] = {}
+
+    for area_name in area_names:
         files_sorted = tuple(sorted(area_files[area_name]))
-        module_tokens = [
-            *(
-                src_f.removeprefix("src/").removesuffix(".py").replace("/", ".").lower()
-                for src_f in files_sorted
-                if src_f.endswith(".py")
-            ),
-            *(
-                [f"bugarena.{area_name.lower()}"]
-                if any(f.startswith("src/bugarena/") for f in files_sorted)
-                else []
-            ),
-        ]
-        file_tokens = [
-            Path(src_f).name.lower()
-            for src_f in files_sorted
-            if src_f.endswith((".md", ".toml", ".example")) or Path(src_f).name.startswith(".")
-        ]
         has_test = (
             area_name == "tests"
             or any(
                 area_name in tf or any(Path(src_f).stem in tf for src_f in files_sorted)
                 for tf in test_files_lower
             )
-            or any(tok in body for tok in (*module_tokens, *file_tokens) for body in test_contents_lower)
         )
-        areas.append(
-            ModuleCoverage(
-                area=area_name,
-                files=files_sorted,
-                static_read=False,
-                dynamic_probe=area_name in area_dynamic,
-                test_exists=has_test,
-                findings_ids=tuple(sorted(set(area_findings.get(area_name, ())))),
-            )
+        if not has_test and test_file_paths:
+            module_tokens = [
+                *(
+                    src_f.removeprefix("src/").removesuffix(".py").replace("/", ".").lower()
+                    for src_f in files_sorted
+                    if src_f.endswith(".py")
+                ),
+                *(
+                    [f"bugarena.{area_name.lower()}"]
+                    if any(f.startswith("src/bugarena/") for f in files_sorted)
+                    else []
+                ),
+            ]
+            file_tokens = [
+                Path(src_f).name.lower()
+                for src_f in files_sorted
+                if src_f.endswith((".md", ".toml", ".example")) or Path(src_f).name.startswith(".")
+            ]
+            tokens = (*module_tokens, *file_tokens)
+            if tokens:
+                unresolved[area_name] = tokens
+
+        area_entries[area_name] = ModuleCoverage(
+            area=area_name,
+            files=files_sorted,
+            static_read=False,
+            dynamic_probe=area_name in area_dynamic,
+            test_exists=has_test,
+            findings_ids=tuple(sorted(set(area_findings.get(area_name, ())))),
         )
 
+    if unresolved and test_file_paths:
+        for tp in test_file_paths:
+            if not unresolved:
+                break
+            body = tp.read_text(encoding="utf-8", errors="ignore").lower()
+            matched_areas = [
+                area_name
+                for area_name, tokens in unresolved.items()
+                if any(tok in body for tok in tokens)
+            ]
+            for area_name in matched_areas:
+                area_entries[area_name] = area_entries[area_name].model_copy(
+                    update={"test_exists": True}
+                )
+                del unresolved[area_name]
+
+    areas = [area_entries[area_name] for area_name in area_names]
     return CoverageMatrix(repo_path=str(repo), areas=tuple(areas))
 
 
@@ -228,15 +250,4 @@ def mark_area_coverage(
 
 def save_coverage_matrix(matrix: CoverageMatrix, path: Path | str = ".bugarena/coverage.json") -> Path:
     """Atomically write coverage matrix JSON."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".cov_", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(matrix.model_dump(), indent=2))
-        os.replace(tmp_name, target)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-    return target
+    return atomic_write_json(path, matrix.model_dump(), indent=2, prefix=".cov_")

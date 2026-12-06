@@ -80,28 +80,31 @@ class _SecurityMiddleware(BaseHTTPMiddleware):
         self.owner = owner
 
     async def dispatch(self, request: Request, call_next: Any) -> Response:
+        resp = await self._dispatch_inner(request, call_next)
+        return self._apply_headers(resp)
+
+    async def _dispatch_inner(self, request: Request, call_next: Any) -> Response:
         expected_host = f"127.0.0.1:{self.owner.port}".lower()
         expected_origin = f"http://{expected_host}"
 
         host_hdr = (request.headers.get("host") or "").strip().lower()
         if host_hdr != expected_host:
-            return self._apply_headers(JSONResponse({"error": "Invalid Host header"}, status_code=403))
+            return JSONResponse({"error": "Invalid Host header"}, status_code=403)
 
         if request.method == "OPTIONS":
-            return self._apply_headers(JSONResponse({"error": "OPTIONS not permitted"}, status_code=405))
+            return JSONResponse({"error": "OPTIONS not permitted"}, status_code=405)
 
         sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
         if sfs == "cross-site":
-            return self._apply_headers(JSONResponse({"error": "Cross-site requests rejected"}, status_code=403))
+            return JSONResponse({"error": "Cross-site requests rejected"}, status_code=403)
 
         # Reject query ?token= / ?watch_token= everywhere
         if "token" in request.query_params or "watch_token" in request.query_params:
-            return self._apply_headers(JSONResponse({"error": "Query tokens are prohibited"}, status_code=403))
+            return JSONResponse({"error": "Query tokens are prohibited"}, status_code=403)
 
         path = request.url.path
         if path == "/auth":
-            resp = await call_next(request)
-            return self._apply_headers(resp)
+            return await call_next(request)
 
         # Enforce token cookie or X-Watch-Token header on every other route
         cookie_val = request.cookies.get(_COOKIE_NAME, "")
@@ -129,8 +132,7 @@ class _SecurityMiddleware(BaseHTTPMiddleware):
         else:
             return JSONResponse({"error": "Method not allowed"}, status_code=405)
 
-        resp = await call_next(request)
-        return self._apply_headers(resp)
+        return await call_next(request)
 
     @staticmethod
     def _apply_headers(resp: Response) -> Response:
@@ -182,14 +184,9 @@ class WatchDashboardServer:
 
         self._started_ts = time.monotonic()
         self._socket: socket.socket | None = None
-        if port > 0:
-            self.port = int(port)
-        else:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.bind(("127.0.0.1", 0))
-            sock.listen(64)
-            self._socket = sock
-            self.port = int(sock.getsockname()[1])
+        self.port = int(port) if port > 0 else 0
+        raw_layout = str(plan_manager._load_prefs().get("layout", "tile_primary")).strip().lower()
+        self._current_layout = raw_layout if raw_layout in ("tile_primary", "secondary", "cascade") else "tile_primary"
 
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
@@ -229,6 +226,7 @@ class WatchDashboardServer:
         return {
             "run_id": self.run_id,
             "elapsed_s": round(time.monotonic() - self._started_ts, 1),
+            "layout": self._current_layout,
             "policy": {
                 "site_url": self.policy.site_url,
                 "allowed_origin": self.policy.allowed_origin,
@@ -359,6 +357,7 @@ class WatchDashboardServer:
                     await asyncio.to_thread(self.layout_callback, body.layout)
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
+            self._current_layout = body.layout
             self.event_bus.emit("user_intervention", message=f"Window layout -> {body.layout}", data={"action": "layout", "layout": body.layout})
             return JSONResponse({"ok": True, "layout": body.layout})
 
@@ -383,6 +382,17 @@ class WatchDashboardServer:
     def start(self) -> str:
         if self._thread is not None and self._thread.is_alive():
             return self.base_url
+        if self.port <= 0 and self._socket is None:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.bind(("127.0.0.1", 0))
+                sock.listen(64)
+                self._socket = sock
+                self.port = int(sock.getsockname()[1])
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    sock.close()
+                raise
         cfg = uvicorn.Config(
             self.app,
             host="127.0.0.1",
@@ -414,11 +424,15 @@ class WatchDashboardServer:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and not getattr(self._server, "started", False):
             if self._start_error is not None:
-                raise RuntimeError(f"WatchDashboardServer failed to start: {self._start_error}") from self._start_error
+                err = self._start_error
+                self.stop()
+                raise RuntimeError(f"WatchDashboardServer failed to start: {err}") from err
             if self._serve_done.is_set():
+                self.stop()
                 raise RuntimeError("WatchDashboardServer exited before reporting started")
             time.sleep(0.02)
         if not getattr(self._server, "started", False):
+            self.stop()
             raise TimeoutError("Timed out waiting for WatchDashboardServer startup")
         return self.base_url
 

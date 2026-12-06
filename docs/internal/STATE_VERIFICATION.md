@@ -1,6 +1,6 @@
 # State Verification & Red-Flag Audit (Phase 0.2 / 0.4 / 0.5)
 
-Verification executed from `d:\MCP server` on branch `upgrade/bugarena-agents` before starting v2 feature implementation.
+Verification executed from `<repo-root>` on branch `upgrade/bugarena-agents` before starting v2 feature implementation.
 
 ## 1. Verification of Section 2 Red Flags
 

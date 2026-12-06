@@ -246,9 +246,43 @@ DASHBOARD_JS = """
     }
   }
 
+  function renderControls(s) {
+    const selSpeed = document.getElementById('sel-speed');
+    if (selSpeed && document.activeElement !== selSpeed && s.controller && s.controller.speed_factor !== undefined) {
+      const targetVal = Number(s.controller.speed_factor);
+      const opts = Array.from(selSpeed.options);
+      let matched = opts.find(o => Number(o.value) === targetVal);
+      if (!matched && Number.isFinite(targetVal)) {
+        matched = el('option', '', targetVal + 'x');
+        matched.value = String(targetVal);
+        selSpeed.appendChild(matched);
+      }
+      if (matched) selSpeed.value = matched.value;
+    }
+    const selMode = document.getElementById('sel-mode');
+    if (selMode && document.activeElement !== selMode && s.controller && s.controller.interaction_mode) {
+      selMode.value = String(s.controller.interaction_mode);
+    }
+    const selLayout = document.getElementById('sel-layout');
+    if (selLayout && document.activeElement !== selLayout) {
+      let lay = s.layout;
+      if (!lay && Array.isArray(s.events)) {
+        for (let i = s.events.length - 1; i >= 0; i--) {
+          const d = s.events[i] && s.events[i].data;
+          if (d && d.action === 'layout' && d.layout) {
+            lay = d.layout;
+            break;
+          }
+        }
+      }
+      if (lay) selLayout.value = String(lay);
+    }
+  }
+
   function renderAll(s) {
     state = s;
     renderHeader(s);
+    renderControls(s);
     renderCursors(s);
     renderPlan(s);
     renderTimeline(s);

@@ -9,6 +9,8 @@ The [MCP server](../src/bugarena/server.py) orchestrates these components. Suppl
 | Package | Responsibility |
 | --- | --- |
 | `models` | Pydantic contracts for bugs, reproductions, candidates and results |
+| `core` | Shared atomic I/O, pruned repo walking, hashing, scrubbing and HTTP client |
+| `services` | Modular tool service handlers (repair, audit, site session, watch) |
 | `discovery` | Traceback parsing, file resolution and AST scope lookup |
 | `synthesizer` | Reproduction construction and failing-baseline validation |
 | `tournament` | Persona prompts, provider dispatch, candidate parsing |
@@ -17,6 +19,13 @@ The [MCP server](../src/bugarena/server.py) orchestrates these components. Suppl
 | `reporting` | Markdown formatting and report persistence |
 | `agents` | Specialist role registry, prompts and execution |
 | `audit` | Rounds, ledger, deduplication, probes and fix evaluation |
+| `browser` | Chromium discovery, `[mcp_<browser>]` CDP cursors and access policies |
+| `inspect` | DevTools collectors, coverage matrix, precision QA and site audit coordinator |
+| `linking` | Source-map stack frame resolution to local repository files |
+| `truth` | Immutable evidence vault, claim ledger, transcript and agent scoreboard |
+| `verify` | Standalone stdlib verification pack builder |
+| `watch` | Authenticated live dashboard, run plan, page shield and screencast |
+| `skills_merge` | Quarantined external bug-detection skill scanning and merging |
 
 ## State and outputs
 

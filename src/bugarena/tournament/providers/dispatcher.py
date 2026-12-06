@@ -5,6 +5,14 @@ import re
 
 import httpx
 
+from bugarena.core.llm_client import (
+    GEMINI_DEFAULT_MODEL,
+    GEMINI_MODEL_URL_TEMPLATE,
+    OLLAMA_GENERATE_URL,
+    OPENAI_COMPATIBLE_PROVIDERS,
+    post_openai_compatible_chat_async,
+    resolve_provider_for_model,
+)
 from bugarena.models.agent import PersonaType
 from bugarena.models.bug import BugSpec
 from bugarena.models.repro import ReproTestSpec
@@ -213,18 +221,18 @@ class MultiModelDispatcher:
         *,
         timeout_seconds: float,
     ) -> tuple[str, str]:
-        m_low = model.lower()
-        if m_low.startswith("ollama/") or "ollama" in m_low or "localhost" in m_low:
+        provider = resolve_provider_for_model(model)
+        if provider == "ollama":
             return await self._call_ollama(model, system_msg, prompt, timeout_seconds=timeout_seconds)
-        if "gemini" in m_low or "gemma" in m_low:
+        if provider == "gemini":
             return await self._call_gemini(model, system_msg, prompt, timeout_seconds=timeout_seconds)
-        if "grok" in m_low or m_low.startswith("xai/"):
+        if provider == "grok":
             return await self._call_grok(model, system_msg, prompt, timeout_seconds=timeout_seconds)
-        if "deepseek" in m_low:
+        if provider == "deepseek":
             return await self._call_deepseek(model, system_msg, prompt, timeout_seconds=timeout_seconds)
-        if "groq" in m_low or "llama" in m_low or "qwen" in m_low:
+        if provider == "groq":
             return await self._call_groq(model, system_msg, prompt, timeout_seconds=timeout_seconds)
-        if "claude" in m_low:
+        if provider == "anthropic":
             return await self._call_anthropic(model, system_msg, prompt, timeout_seconds=timeout_seconds)
         return await self._call_openai(model, system_msg, prompt, timeout_seconds=timeout_seconds)
 
@@ -258,8 +266,8 @@ class MultiModelDispatcher:
         if not api_key:
             return "", "Missing GEMINI_API_KEY environment variable"
 
-        clean_model = "gemma-4-26b-a4b-it" if model.lower() in ("gemini", "default") else model
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
+        clean_model = GEMINI_DEFAULT_MODEL if model.lower() in ("gemini", "default") else model
+        url = GEMINI_MODEL_URL_TEMPLATE.format(model=clean_model)
         headers = {
             "x-goog-api-key": api_key,
             "Content-Type": "application/json",
@@ -276,147 +284,62 @@ class MultiModelDispatcher:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0].get("text") or ""
+                part = data["candidates"][0]["content"]["parts"][0]
+                if not isinstance(part, dict):
+                    raise TypeError("Gemini part payload must be an object")
+                text = part.get("text") or ""
                 return extract_diff_and_explanation(text)
         except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
             return "", f"Gemini API error: {exc}"
 
+    async def _call_openai_compatible(
+        self,
+        provider_key: str,
+        model: str,
+        system: str,
+        user_prompt: str,
+        timeout_seconds: float | None = None,
+    ) -> tuple[str, str]:
+        eff_timeout = timeout_seconds if timeout_seconds is not None else self.timeout_seconds
+        text, err = await post_openai_compatible_chat_async(
+            OPENAI_COMPATIBLE_PROVIDERS[provider_key],
+            model=model,
+            system=system,
+            user_prompt=user_prompt,
+            timeout_seconds=eff_timeout,
+            client_cls=httpx.AsyncClient,
+        )
+        if err is not None:
+            return "", err
+        return extract_diff_and_explanation(text)
+
     async def _call_openai(
         self, model: str, system: str, user_prompt: str, timeout_seconds: float | None = None
     ) -> tuple[str, str]:
-        api_key = os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            return "", "Missing OPENAI_API_KEY environment variable"
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload: dict[str, object] = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        if not model.lower().startswith(("o1", "o3", "o4")):
-            payload["temperature"] = 0.2
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout_seconds if timeout_seconds is not None else self.timeout_seconds
-            ) as client:
-                resp = await client.post(
-                    "https://api.openai.com/v1/chat/completions", headers=headers, json=payload
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["choices"][0]["message"].get("content") or ""
-                return extract_diff_and_explanation(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
-            return "", f"OpenAI API error: {exc}"
+        return await self._call_openai_compatible(
+            "openai", model, system, user_prompt, timeout_seconds=timeout_seconds
+        )
 
     async def _call_deepseek(
         self, model: str, system: str, user_prompt: str, timeout_seconds: float | None = None
     ) -> tuple[str, str]:
-        api_key = os.environ.get("DEEPSEEK_API_KEY")
-        if not api_key:
-            return "", "Missing DEEPSEEK_API_KEY environment variable"
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.1,
-        }
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout_seconds if timeout_seconds is not None else self.timeout_seconds
-            ) as client:
-                resp = await client.post(
-                    "https://api.deepseek.com/chat/completions", headers=headers, json=payload
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["choices"][0]["message"].get("content") or ""
-                return extract_diff_and_explanation(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
-            return "", f"DeepSeek API error: {exc}"
+        return await self._call_openai_compatible(
+            "deepseek", model, system, user_prompt, timeout_seconds=timeout_seconds
+        )
 
     async def _call_groq(
         self, model: str, system: str, user_prompt: str, timeout_seconds: float | None = None
     ) -> tuple[str, str]:
-        api_key = os.environ.get("GROQ_API_KEY")
-        if not api_key:
-            return "", "Missing GROQ_API_KEY environment variable"
-
-        clean_model = "qwen/qwen3.8-27b" if model.lower() in ("groq", "default") else model
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": clean_model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 2048,
-        }
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout_seconds if timeout_seconds is not None else self.timeout_seconds
-            ) as client:
-                resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["choices"][0]["message"].get("content") or ""
-                return extract_diff_and_explanation(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
-            return "", f"Groq API error: {exc}"
+        return await self._call_openai_compatible(
+            "groq", model, system, user_prompt, timeout_seconds=timeout_seconds
+        )
 
     async def _call_grok(
         self, model: str, system: str, user_prompt: str, timeout_seconds: float | None = None
     ) -> tuple[str, str]:
-        api_key = os.environ.get("XAI_API_KEY")
-        if not api_key:
-            return "", "Missing XAI_API_KEY environment variable"
-
-        clean_model = model.removeprefix("xai/")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": clean_model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 2048,
-        }
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout_seconds if timeout_seconds is not None else self.timeout_seconds
-            ) as client:
-                resp = await client.post(
-                    "https://api.x.ai/v1/chat/completions", headers=headers, json=payload
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["choices"][0]["message"].get("content") or ""
-                return extract_diff_and_explanation(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
-            return "", f"Grok API error: {exc}"
+        return await self._call_openai_compatible(
+            "grok", model, system, user_prompt, timeout_seconds=timeout_seconds
+        )
 
     async def _call_ollama(
         self, model: str, system: str, user_prompt: str, timeout_seconds: float | None = None
@@ -432,9 +355,11 @@ class MultiModelDispatcher:
             async with httpx.AsyncClient(
                 timeout=timeout_seconds if timeout_seconds is not None else self.timeout_seconds
             ) as client:
-                resp = await client.post("http://localhost:11434/api/generate", json=payload)
+                resp = await client.post(OLLAMA_GENERATE_URL, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
+                if not isinstance(data, dict):
+                    raise TypeError("Ollama response payload must be an object")
                 text = data.get("response") or ""
                 return extract_diff_and_explanation(text)
         except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
@@ -473,7 +398,10 @@ class MultiModelDispatcher:
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                text = data["content"][0]["text"]
+                block = data["content"][0]
+                if not isinstance(block, dict):
+                    raise TypeError("Anthropic content block must be an object")
+                text = block.get("text") or ""
                 return extract_diff_and_explanation(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
             return "", f"Anthropic API error: {exc}"

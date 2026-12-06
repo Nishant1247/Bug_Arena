@@ -1,25 +1,15 @@
 """Markdown report generator for bug diagnostics and multi-agent repair tournaments."""
 
-import re
 from pathlib import Path
 
+from bugarena.core.atomic_io import atomic_write_text
+from bugarena.core.markdown import escape_md_cell, fenced_markdown_block
 from bugarena.models.bug import BugSpec
 from bugarena.models.repro import ReproTestSpec
 from bugarena.models.tournament import TournamentRecord
 from bugarena.sandbox.security import validate_safe_path
 
-
-def _md_cell(value: object) -> str:
-    """Normalize line breaks and escape Markdown table delimiters inside cells."""
-    flattened = " ".join(str(value).replace("\r\n", "\n").replace("\r", "\n").splitlines())
-    return flattened.replace("|", r"\|")
-
-
-def fenced_markdown_block(content: str, lang: str = "") -> str:
-    """Wrap content in a Markdown code fence longer than any internal backtick run."""
-    longest = max((len(m.group(0)) for m in re.finditer(r"`+", content)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return f"{fence}{lang}\n{content.strip()}\n{fence}"
+_md_cell = escape_md_cell
 
 
 def save_markdown_report(
@@ -34,9 +24,7 @@ def save_markdown_report(
         target = validate_safe_path(base_dir, str(output_path))
     else:
         target = Path(output_path).resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(report_markdown, encoding="utf-8")
-    return target
+    return atomic_write_text(target, report_markdown, prefix=".md_")
 
 
 def format_bug_diagnostic_markdown(

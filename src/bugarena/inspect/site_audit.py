@@ -16,6 +16,8 @@ from typing import Any
 from bugarena.agents.registry import SITE_ANALYST_ROLES
 from bugarena.audit.ledger import AuditApiSync
 from bugarena.browser import AccessPolicy, BrowserCursor, SessionManager, discover_browsers
+from bugarena.browser.discovery import extract_browser_overrides
+from bugarena.core.atomic_io import atomic_write_json
 from bugarena.inspect import runner
 from bugarena.inspect.collectors import (
     collect_application,
@@ -53,6 +55,16 @@ _INSPECT_PANEL_NAMES = frozenset({
     "rendering and layers",
     "sensors and emulation",
 })
+
+
+def _env_global_scores_path() -> Path | None:
+    explicit = os.environ.get("BUGARENA_AGENT_SCORES_PATH", "").strip()
+    if explicit:
+        return Path(explicit)
+    state_dir = os.environ.get("BUGARENA_STATE_DIR", "").strip()
+    if state_dir:
+        return Path(state_dir) / "agent_scores.json"
+    return None
 
 
 def _panel_to_analyst(panel: str) -> str:
@@ -140,7 +152,7 @@ class SiteAuditCoordinator:
         answers = sess.get("answers", {})
         policy: AccessPolicy = sess["policy"]
         vault = EvidenceVault(run_dir)
-        scoreboard = AgentScoreboard(run_dir)
+        scoreboard = AgentScoreboard(run_dir, global_scores_path=_env_global_scores_path())
         ledger = ClaimLedger(run_dir, vault=vault, scoreboard=scoreboard)
         transcript = TranscriptLogger(run_dir)
 
@@ -228,6 +240,8 @@ class SiteAuditCoordinator:
         rt = self.ensure_watch_runtime(run_id)
         sess = self.sessions.get_session(run_id)
         sess["answers"]["window_layout"] = clean
+        if rt.get("dashboard") is not None:
+            rt["dashboard"]._current_layout = clean
         cursors = list(sess.get("cursors", {}).values())
         moved = 0
         for idx, cur in enumerate(cursors):
@@ -269,6 +283,25 @@ class SiteAuditCoordinator:
                 sent = True
         return sent
 
+    @staticmethod
+    def _check_claim_honesty(
+        claim: Claim,
+        vault: EvidenceVault,
+        skipped_panels: set[str],
+    ) -> list[str]:
+        issues: list[str] = []
+        if _EXAGGERATED_ADJECTIVES_RE.search(claim.statement):
+            issues.append("Contains unquantified absolute claim ('always'/'all users'/'catastrophic').")
+        if claim.evidence_type != "DYNAMIC" and (claim.severity == "Critical" or claim.proposed_severity == "Critical"):
+            issues.append("STATIC finding proposed Critical severity.")
+        if not claim.evidence_refs or not vault.get(claim.evidence_refs[0]):
+            issues.append("Primary evidence_ref missing in vault.")
+        if claim.user_assisted and claim.status == ClaimStatus.CONFIRMED and not claim.clean_replay_verified:
+            issues.append("user_assisted claim marked CONFIRMED without clean view_only replay.")
+        if claim.where_found.get("panel") in skipped_panels:
+            issues.append(f"Claim cites panel '{claim.where_found.get('panel')}' skipped by user.")
+        return issues
+
     def run_honesty_audit(
         self,
         ledger: ClaimLedger,
@@ -290,17 +323,7 @@ class SiteAuditCoordinator:
                         })
 
         for claim in ledger.claims:
-            issues: list[str] = []
-            if _EXAGGERATED_ADJECTIVES_RE.search(claim.statement):
-                issues.append("Contains unquantified absolute claim ('always'/'all users'/'catastrophic').")
-            if claim.evidence_type != "DYNAMIC" and (claim.severity == "Critical" or claim.proposed_severity == "Critical"):
-                issues.append("STATIC finding proposed Critical severity.")
-            if not vault.get(claim.evidence_refs[0]):
-                issues.append("Primary evidence_ref missing in vault.")
-            if claim.user_assisted and claim.status == ClaimStatus.CONFIRMED and not claim.clean_replay_verified:
-                issues.append("user_assisted claim marked CONFIRMED without clean view_only replay.")
-            if claim.where_found.get("panel") in skipped_panels:
-                issues.append(f"Claim cites panel '{claim.where_found.get('panel')}' skipped by user.")
+            issues = self._check_claim_honesty(claim, vault, skipped_panels)
             if issues:
                 flagged.append({"claim_id": claim.id, "issues": issues})
 
@@ -364,11 +387,7 @@ class SiteAuditCoordinator:
         ledger: ClaimLedger = rt["ledger"]
         transcript: TranscriptLogger = rt["transcript"]
 
-        overrides = {
-            k.removesuffix("_path").lower(): str(v)
-            for k, v in answers.items()
-            if k.endswith("_path") and v and k != "project_path"
-        }
+        overrides = extract_browser_overrides(answers)
         detected = discover_browsers(overrides=overrides)
         by_name = {b.name: b for b in detected}
         granted = [b.lower() for b in sess["browsers"]]
@@ -575,6 +594,12 @@ class SiteAuditCoordinator:
             round_num = int(sess.get("round_count", 0)) + 1
             sess["round_count"] = round_num
 
+            skipped_panels = {
+                str(p.get("panel"))
+                for p in matrix.summary().get("panels", [])
+                if p.get("skipped_by_user")
+            }
+
             # Submit findings into ClaimLedger via CitationChecker + honesty check + verifier pass
             for idx, item in enumerate(raw_findings, 1):
                 cid = f"F-{idx:04d}" if round_num == 1 else f"F-R{round_num:02d}-{idx:04d}"
@@ -619,9 +644,7 @@ class SiteAuditCoordinator:
                     result_bytes=json.dumps({"accepted": sub["accepted"], "status": str(sub["status"])}),
                 )
                 if sub["accepted"]:
-                    flagged_now = any(
-                        h["claim_id"] == cid for h in self.run_honesty_audit(ledger, vault, matrix=matrix)
-                    )
+                    flagged_now = bool(self._check_claim_honesty(sub["claim"], vault, skipped_panels))
                     verdict = "UNVERIFIED" if (flagged_now or claim.user_assisted) else "CONFIRMED"
                     v_detail = (
                         "Flagged by honesty audit or user_assisted prior to confirmation."
@@ -648,7 +671,7 @@ class SiteAuditCoordinator:
             for res in per_browser.values():
                 merged_smaps.update(res.get("source_map_contents", {}))
             if merged_smaps:
-                (run_dir / "source_maps.json").write_text(json.dumps(merged_smaps, indent=2), encoding="utf-8")
+                atomic_write_json(run_dir / "source_maps.json", merged_smaps, indent=2, prefix=".smaps_")
             state_rec = {
                 "run_id": run_id,
                 "run_dir": str(run_dir),
@@ -712,16 +735,13 @@ class SiteAuditCoordinator:
         vault = rt_existing["vault"] if rt_existing else EvidenceVault(run_dir)
         transcript = rt_existing["transcript"] if rt_existing else TranscriptLogger(run_dir)
         answers = sess.get("answers", {})
-        overrides = {
-            k.removesuffix("_path").lower(): str(v)
-            for k, v in answers.items()
-            if k.endswith("_path") and v and k != "project_path"
-        }
+        overrides = extract_browser_overrides(answers)
         by_name = {b.name: b for b in discover_browsers(overrides=overrides)}
         if b_low not in by_name or not by_name[b_low].found:
             raise FileNotFoundError(f"Browser '{browser}' not found on host.")
 
         target_url = str((args or {}).get("url") or policy.site_url)
+        policy.assert_action_allowed("navigate", target_url=target_url)
         meta_res = await collect_robots_and_sitemap(target_url, vault)
         robots_disallow: tuple[str, ...] = tuple(meta_res.get("robots_disallow", ()))
         policy.assert_action_allowed("navigate", target_url=target_url, robots_disallow=robots_disallow)
@@ -779,7 +799,7 @@ class SiteAuditCoordinator:
         sess = self.sessions.get_session(run_id)
         run_dir = Path(sess["run_dir"])
         vault = EvidenceVault(run_dir)
-        scoreboard = AgentScoreboard(run_dir)
+        scoreboard = AgentScoreboard(run_dir, global_scores_path=_env_global_scores_path())
         ledger = ClaimLedger(run_dir, vault=vault, scoreboard=scoreboard)
         return {
             "run_id": run_id,

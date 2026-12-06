@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import importlib.metadata
-import json
 import os
 import re
 import shutil
@@ -20,6 +19,8 @@ from typing import Any
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from bugarena.core.atomic_io import atomic_write_json, atomic_write_text
+from bugarena.core.filesystem import remove_readonly_tree
 from bugarena.sandbox.security import sanitize_env, validate_safe_path
 
 BUGARENA_PRIMARY_TOOLS: tuple[str, ...] = (
@@ -62,6 +63,24 @@ BUGARENA_PRIMARY_TOOLS: tuple[str, ...] = (
     "window_layout",
     "run_events",
 )
+
+
+def get_live_primary_tools(*, load_server: bool = False) -> tuple[str, ...]:
+    """Return live MCP tool names when bugarena.server is loaded (or requested), else static baseline."""
+    server_mod = sys.modules.get("bugarena.server")
+    if server_mod is None and load_server:
+        import bugarena.server as server_mod
+
+    mcp_obj = getattr(server_mod, "mcp", None) if server_mod is not None else None
+    tool_mgr = getattr(mcp_obj, "_tool_manager", None) if mcp_obj is not None else None
+    if tool_mgr is not None and hasattr(tool_mgr, "list_tools"):
+        return tuple(t.name for t in tool_mgr.list_tools())
+    return BUGARENA_PRIMARY_TOOLS
+
+
+def verify_primary_tools_parity(*, load_server: bool = False) -> bool:
+    """Verify static BUGARENA_PRIMARY_TOOLS matches registered tools on bugarena.server.mcp."""
+    return get_live_primary_tools(load_server=load_server) == BUGARENA_PRIMARY_TOOLS
 
 _DANGEROUS_CALLS = frozenset({
     "eval", "exec", "compile", "__import__", "system", "popen", "Popen", "run",
@@ -189,7 +208,8 @@ def _static_security_scan(skill_dir: Path) -> list[dict[str, str]]:
 
 
 def _inventory_skill_without_exec(skill_dir: Path) -> dict[str, Any]:
-    tools: list[str] = []
+    explicit_tools: list[str] = []
+    fallback_funcs: list[str] = []
     deps: list[str] = []
     py_files = sorted(skill_dir.rglob("*.py"))
     for py_file in py_files:
@@ -203,11 +223,20 @@ def _inventory_skill_without_exec(skill_dir: Path) -> dict[str, Any]:
                     if isinstance(tgt, ast.Name) and tgt.id == "TOOLS" and isinstance(node.value, ast.Dict):
                         for k in node.value.keys:
                             if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                                tools.append(k.value)
-        if not tools:
-            for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
-                    tools.append(node.name)
+                                explicit_tools.append(k.value)
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "TOOLS"
+                and isinstance(node.value, ast.Dict)
+            ):
+                for k in node.value.keys:
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                        explicit_tools.append(k.value)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+                fallback_funcs.append(node.name)
+
+    tools = explicit_tools if explicit_tools else fallback_funcs
 
     pyproj = skill_dir / "pyproject.toml"
     if pyproj.is_file():
@@ -348,7 +377,7 @@ def merge_both_skills(
                 f"Delete `{out_dir}` cleanly; `src/bugarena/` remains completely unmodified.",
             ])
             rep_path = out_dir / "MERGE_REPORT.md"
-            rep_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            atomic_write_text(rep_path, "\n".join(lines) + "\n", prefix=".merge_rep_")
             return rep_path
 
         if hazards and not approved:
@@ -388,7 +417,7 @@ def merge_both_skills(
                 "report_path": str(rep),
             }
 
-        if not dry_run and not approved:
+        if not approved:
             rep = _write_merge_report("APPROVAL_REQUIRED")
             return {
                 "status": "APPROVAL_REQUIRED",
@@ -415,7 +444,7 @@ def merge_both_skills(
         out_dir.mkdir(parents=True, exist_ok=True)
         snap_dir = out_dir / "skill_snapshot"
         if snap_dir.exists():
-            shutil.rmtree(snap_dir)
+            remove_readonly_tree(snap_dir)
         shutil.copytree(q_skill, snap_dir, symlinks=True)
 
         manifest = {
@@ -426,7 +455,7 @@ def merge_both_skills(
             "tools": merged_tools,
         }
         manifest_path = out_dir / "merged_manifest.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        atomic_write_json(manifest_path, manifest, indent=2, prefix=".manifest_")
 
         adapter_code = (
             '"""Merged MCP registry adapter preserving BugArena as primary host."""\n\n'
@@ -435,7 +464,7 @@ def merge_both_skills(
             "def list_merged_tools() -> dict:\n"
             "    return dict(MANIFEST['tools'])\n"
         )
-        (out_dir / "adapter.py").write_text(adapter_code, encoding="utf-8")
+        atomic_write_text(out_dir / "adapter.py", adapter_code, prefix=".adapter_")
         rep = _write_merge_report("MERGED", smoke_note=smoke_msg)
 
         return {

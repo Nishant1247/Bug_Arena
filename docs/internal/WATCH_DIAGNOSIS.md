@@ -29,11 +29,11 @@ All existing browser launch call sites default to `headless=True`:
    - `site_audit_start(..., headless: bool = True)` and `site_audit_round(..., headless: bool = True)` default to `headless=True`.
    - No `watch_mode` parameter exists anywhere in `server.py`, `questionnaire.py`, or `site_audit.py`.
 
-## 2. Installed Browsers Detected on Host (`d:\MCP server`)
+## 2. Installed Browsers Detected on Host (`<repo-root>`)
 
 Command: `.\.venv\Scripts\python.exe -B -c "from bugarena.browser import discover_browsers; print([b.model_dump() for b in discover_browsers(probe_versions=True) if b.found])"`
 
-- **`chrome`**: `C:\Users\nisha\AppData\Local\imput\Helium\Application\chrome.exe` — `Helium 0.22.4.1 (Chromium 158.0.8127.88)` *(Helium exposes a `chrome.exe` shim earlier on PATH)*
+- **`chrome`**: `C:\\Users\\<user>\\AppData\Local\imput\Helium\Application\chrome.exe` — `Helium 0.22.4.1 (Chromium 158.0.8127.88)` *(Helium exposes a `chrome.exe` shim earlier on PATH)*
 - **`brave`**: `C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe` — `Brave Browser 158.1.100.59`
 - **`helium`**: `found=False` automatically (`AppData\Local\imput\Helium\Application\chrome.exe` lacks `helium.exe`; user can override with `helium_path`)
 

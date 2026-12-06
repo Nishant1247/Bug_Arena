@@ -46,13 +46,14 @@ def test_pyproject_declares_slow_and_browser_markers():
 def test_docs_and_contributing_guide_files_exist_and_non_empty():
     expected_docs = (
         "CONTRIBUTING.md",
-        "docs/DEVIATIONS.md",
-        "docs/PLAN.md",
+        "LICENSE",
+        "docs/internal/DEVIATIONS.md",
+        "docs/internal/PLAN.md",
         "docs/README.md",
-        "docs/REQUIREMENTS_TRACE.md",
-        "docs/STATE_VERIFICATION.md",
+        "docs/internal/REQUIREMENTS_TRACE.md",
+        "docs/internal/STATE_VERIFICATION.md",
         "docs/THREAT_MODEL.md",
-        "docs/TOOLING_AVAILABLE.md",
+        "docs/internal/TOOLING_AVAILABLE.md",
         "docs/architecture.md",
         "docs/configuration.md",
         "docs/evidence.md",
@@ -62,4 +63,7 @@ def test_docs_and_contributing_guide_files_exist_and_non_empty():
     for rel in expected_docs:
         p = REPO_ROOT / rel
         assert p.is_file(), f"Missing documented guide: {rel}"
-        assert p.read_text(encoding="utf-8").strip().startswith("#")
+        text = p.read_text(encoding="utf-8").strip()
+        assert text, f"Empty guide/license file: {rel}"
+        if rel.endswith(".md"):
+            assert text.startswith("#")

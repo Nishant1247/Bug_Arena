@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
-import json
 import re
 import struct
 import threading
@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-from bugarena.truth import EvidenceVault, scrub_evidence_text
+from bugarena.core.atomic_io import atomic_write_json, atomic_write_text
+from bugarena.core.redaction import redact_sensitive_value
+from bugarena.truth import EvidenceVault
 from bugarena.watch.dashboard.static_html import html_safe_json
 from bugarena.watch.events import RunEventBus
 
@@ -125,20 +127,22 @@ def sanitize_frame_metadata(
     registered_secrets: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], bool, str]:
     """Strip query strings, scrub registered secrets, and detect residual secret tokens."""
-    clean_url, _ = scrub_evidence_text(_strip_query_url(url))
-    clean_title, _ = scrub_evidence_text(str(title or ""))
-    clean_extra: dict[str, Any] = {}
-    for k, v in (extra or {}).items():
-        clean_extra[str(k)] = scrub_evidence_text(str(v))[0] if isinstance(v, str) else v
-
-    for pat in registered_secrets:
-        if pat and len(pat) >= 6:
-            clean_url = clean_url.replace(pat, "[REDACTED_SECRET]")
-            clean_title = clean_title.replace(pat, "[REDACTED_SECRET]")
-            clean_extra = {
-                k: v.replace(pat, "[REDACTED_SECRET]") if isinstance(v, str) else v
-                for k, v in clean_extra.items()
-            }
+    patterns = [p for p in registered_secrets if p and len(p) >= 6]
+    clean_url = redact_sensitive_value(
+        _strip_query_url(url),
+        sensitive_patterns=patterns,
+        key_pattern=None,
+    )
+    clean_title = redact_sensitive_value(
+        str(title or ""),
+        sensitive_patterns=patterns,
+        key_pattern=None,
+    )
+    clean_extra = redact_sensitive_value(
+        {str(k): v for k, v in (extra or {}).items()},
+        sensitive_patterns=patterns,
+        key_pattern=None,
+    )
 
     check_blob = "\n".join(
         [clean_url, clean_title, *(str(v) for v in clean_extra.values())]
@@ -191,6 +195,9 @@ class ScreencastRecorder:
         self._handler_registered = False
         self._last_accept_ts = 0.0
         self._total_bytes = 0
+        self._reserved_frames = 0
+        self._latest_seq = 0
+        self._active_writes: set[asyncio.Task[Any]] = set()
         self.frames_dropped = 0
         self.dropped_reasons: dict[str, int] = {}
         self.recorded_frames: list[dict[str, Any]] = []
@@ -235,11 +242,15 @@ class ScreencastRecorder:
             raise
 
     async def stop(self) -> None:
-        if not self._running:
-            return
-        self._running = False
-        with contextlib.suppress(Exception):
-            await self.cdp.send("Page.stopScreencast")
+        if self._running:
+            self._running = False
+            with contextlib.suppress(Exception):
+                await self.cdp.send("Page.stopScreencast")
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            pending = [t for t in self._active_writes if not t.done() and t.get_loop() is loop]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _record_drop(self, reason: str, *, emit: bool = False) -> None:
         self.frames_dropped += 1
@@ -314,32 +325,33 @@ class ScreencastRecorder:
             return
 
         now = time.monotonic()
+        sha = hashlib.sha256(raw_bytes).hexdigest()
+        frame_len = len(raw_bytes)
         with self._lock:
             min_interval = 1.0 / self.max_fps
             if self._last_accept_ts and (now - self._last_accept_ts) < min_interval:
                 self._record_drop("fps_cap")
                 return
 
-            if len(self.recorded_frames) >= self.max_frames:
+            if self._reserved_frames >= self.max_frames:
                 emit_now = not self._cap_notified
                 self._cap_notified = True
                 self._record_drop("max_frames", emit=emit_now)
                 return
 
-            if (self._total_bytes + len(raw_bytes)) > self.max_bytes:
+            if (self._total_bytes + frame_len) > self.max_bytes:
                 emit_now = not self._cap_notified
                 self._cap_notified = True
                 self._record_drop("max_mb", emit=emit_now)
                 return
 
             self._last_accept_ts = now
-            seq = self._seq_offset + len(self.recorded_frames) + 1
+            self._reserved_frames += 1
+            seq = self._seq_offset + self._reserved_frames
             safe_browser = re.sub(r"[^a-z0-9_-]", "", self.browser) or "browser"
             fname = f"{safe_browser}_{seq:04d}.jpg"
             fpath = self.frames_dir / fname
-            fpath.write_bytes(raw_bytes)
-            sha = hashlib.sha256(raw_bytes).hexdigest()
-            self._total_bytes += len(raw_bytes)
+            self._total_bytes += frame_len
             step_id = self._current_step_fn() if self._current_step_fn else ""
             rec = {
                 "seq": seq,
@@ -350,11 +362,38 @@ class ScreencastRecorder:
                 "title": clean_meta["title"],
                 "rel_path": f"replay/frames/{fname}",
                 "sha256": sha,
-                "bytes": len(raw_bytes),
+                "bytes": frame_len,
                 "ts": datetime.now(UTC).isoformat(),
             }
+
+        cur_task = asyncio.current_task()
+        if cur_task is not None:
+            with self._lock:
+                self._active_writes.add(cur_task)
+        try:
+            await asyncio.to_thread(fpath.write_bytes, raw_bytes)
+        except OSError as exc:
+            with self._lock:
+                self._total_bytes = max(0, self._total_bytes - frame_len)
+                self._record_drop("write_error")
+            if self.event_bus is not None:
+                self.event_bus.emit(
+                    "screencast_error",
+                    cursor=self.cursor_name,
+                    message=f"Failed to write screencast frame {fname}: {exc}",
+                    data={"browser": self.browser, "error": str(exc)},
+                )
+            return
+        finally:
+            if cur_task is not None:
+                with self._lock:
+                    self._active_writes.discard(cur_task)
+
+        with self._lock:
             self.recorded_frames.append(rec)
-            if self.latest_frames is not None:
+            self.recorded_frames.sort(key=lambda item: int(item["seq"]))
+            if self.latest_frames is not None and seq >= self._latest_seq:
+                self._latest_seq = seq
                 self.latest_frames[self.cursor_name] = f"data:image/jpeg;base64,{b64}"
 
 
@@ -487,10 +526,12 @@ def build_offline_replay(
         "dropped_reasons": dropped_reasons,
         "frames": frames,
     }
-    manifest_text = json.dumps(manifest, indent=2)
-    manifest_path = replay_dir / "frames_manifest.json"
-    with manifest_path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(manifest_text)
+    manifest_path = atomic_write_json(
+        replay_dir / "frames_manifest.json",
+        manifest,
+        indent=2,
+        prefix=".manifest_",
+    )
 
     raw_events = (
         [ev.model_dump() for ev in event_bus.poll(since_seq=0)]
@@ -530,9 +571,13 @@ def build_offline_replay(
         f"<script>{_REPLAY_JS}</script>"
         "</body></html>"
     )
-    replay_html_path = replay_dir / "replay.html"
-    with replay_html_path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(replay_html)
+    replay_html_path = atomic_write_text(
+        replay_dir / "replay.html",
+        replay_html,
+        encoding="utf-8",
+        newline="\n",
+        prefix=".replay_",
+    )
 
     if vault is not None:
         vault.record_artifact(

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import re
 import threading
 import time
@@ -14,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bugarena.truth.vault import scrub_evidence_text
+from bugarena.core.hashing import canonical_json_hash
+from bugarena.core.redaction import redact_sensitive_value
 
 if TYPE_CHECKING:
     from bugarena.truth.transcript import TranscriptLogger
@@ -22,43 +21,20 @@ if TYPE_CHECKING:
 _SENSITIVE_KEY_RE = re.compile(r"(token|secret|password|passwd|api_key|apikey|csrf|cookie|auth|code)", re.IGNORECASE)
 
 
-def _canonical_event_hash(payload_without_hash: dict[str, Any]) -> str:
-    encoded = json.dumps(payload_without_hash, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _scrub_text_and_patterns(
-    text: str,
-    *,
-    base_dir: Path | str | None,
-    sensitive_patterns: tuple[str, ...],
-) -> str:
-    scrubbed, _ = scrub_evidence_text(text, base_dir=base_dir)
-    for pat in sensitive_patterns:
-        if pat and len(pat) >= 6:
-            scrubbed = scrubbed.replace(pat, "[REDACTED_SECRET]")
-    return scrubbed
-
-
-def _scrub_obj(
+def _scrub_value(
     obj: Any,
     *,
     base_dir: Path | str | None,
     sensitive_patterns: tuple[str, ...],
 ) -> Any:
-    if isinstance(obj, dict):
-        out: dict[str, Any] = {}
-        for k, v in obj.items():
-            if isinstance(k, str) and _SENSITIVE_KEY_RE.search(k):
-                out[k] = "[REDACTED]" if v else v
-            else:
-                out[k] = _scrub_obj(v, base_dir=base_dir, sensitive_patterns=sensitive_patterns)
-        return out
-    if isinstance(obj, (list, tuple)):
-        return [_scrub_obj(item, base_dir=base_dir, sensitive_patterns=sensitive_patterns) for item in obj]
-    if isinstance(obj, str):
-        return _scrub_text_and_patterns(obj, base_dir=base_dir, sensitive_patterns=sensitive_patterns)
-    return obj
+    return redact_sensitive_value(
+        obj,
+        base_dir=base_dir,
+        sensitive_patterns=[p for p in sensitive_patterns if p and len(p) >= 6],
+        key_pattern=_SENSITIVE_KEY_RE,
+        key_redaction_token="[REDACTED]",
+        redact_empty=False,
+    )
 
 
 class RunEvent(BaseModel):
@@ -131,8 +107,8 @@ class RunEventBus:
     ) -> RunEvent:
         with self._lock:
             patterns = tuple(self._sensitive_patterns)
-            clean_msg = _scrub_text_and_patterns(message, base_dir=self.run_dir, sensitive_patterns=patterns)
-            clean_data = _scrub_obj(data or {}, base_dir=self.run_dir, sensitive_patterns=patterns)
+            clean_msg = _scrub_value(message, base_dir=self.run_dir, sensitive_patterns=patterns)
+            clean_data = _scrub_value(data or {}, base_dir=self.run_dir, sensitive_patterns=patterns)
             seq = len(self._events) + 1
             prev_hash = self._events[-1].entry_hash if self._events else "GENESIS"
             body: dict[str, Any] = {
@@ -147,7 +123,7 @@ class RunEventBus:
                 "user_assisted": bool(user_assisted),
                 "prev_hash": prev_hash,
             }
-            entry_hash = _canonical_event_hash(body)
+            entry_hash = canonical_json_hash(body)
             ev = RunEvent(**body, entry_hash=entry_hash)
             with self.events_path.open("a", encoding="utf-8") as fh:
                 fh.write(ev.model_dump_json() + "\n")
@@ -200,8 +176,7 @@ class RunEventBus:
                 if ev.prev_hash != expected_prev:
                     errors.append(f"Chain break at seq {idx}")
                 body = ev.model_dump()
-                body.pop("entry_hash", None)
-                if _canonical_event_hash(body) != ev.entry_hash:
+                if canonical_json_hash(body, exclude_keys=("entry_hash",)) != ev.entry_hash:
                     errors.append(f"Hash mismatch at seq {idx}")
                 expected_prev = ev.entry_hash
             return {"valid": not errors, "count": len(self._events), "errors": errors}

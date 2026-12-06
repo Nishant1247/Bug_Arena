@@ -397,19 +397,19 @@ class RunPlanManager:
                     raise PermissionError(f"Required step '{step_id}' cannot be reordered out of topological order.")
                 if target_index is None or not (0 <= target_index < len(self._steps)):
                     raise ValueError(f"Invalid target_index {target_index!r}")
-                item = self._steps[idx]
-                auth_idx = next(i for i, s in enumerate(self._steps) if s.action_kind == "auth_gate")
-                scrub_idx = next(i for i, s in enumerate(self._steps) if s.action_kind == "evidence_scrub")
+                candidate = list(self._steps)
+                moved = candidate.pop(idx)
+                candidate.insert(target_index, moved.model_copy(update={"edited_at": now}))
+                auth_idx = next(i for i, s in enumerate(candidate) if s.action_kind == "auth_gate")
+                scrub_idx = next(i for i, s in enumerate(candidate) if s.action_kind == "evidence_scrub")
                 if target_index <= auth_idx or target_index >= scrub_idx:
                     raise PermissionError("Cannot reorder step outside authorized collection window.")
-                if any(
-                    self._steps[i].id in item.depends_on
-                    for i in range(target_index, len(self._steps))
-                    if self._steps[i].id != item.id
-                ):
+                if any(s.id in moved.depends_on for s in candidate[target_index + 1 :]):
                     raise ValueError(f"Cannot reorder '{step_id}' before its dependency parent.")
-                self._steps.pop(idx)
-                self._steps.insert(target_index, item.model_copy(update={"edited_at": now}))
+                for s in candidate[:target_index]:
+                    if moved.id in s.depends_on:
+                        raise ValueError(f"Cannot reorder '{step_id}' after its dependent step '{s.id}'.")
+                self._steps = candidate
                 rec = {"timestamp": now, "actor": actor, "action": "reorder", "step_ids": [step_id], "target_index": target_index, "reason": reason}
                 self._interventions.append(rec)
             elif act == "narrow_exclude_panel":

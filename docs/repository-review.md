@@ -12,7 +12,7 @@ Reviewed the tracked-file inventory, Python module/test structure, tool signatur
 | --- | --- |
 | README | Replace the old overview with navigation, expandable setup, workflow diagram and evidence links |
 | Detailed documentation | Move subsystem/scoring explanations into `docs/`; add exact tool signatures and configuration guidance |
-| Unsupported claims | Remove the MIT label without a license file; remove the nonexistent `fix_loop_start(dry_run=...)` argument |
+| Unsupported claims | Add an explicit MIT `LICENSE` matching `pyproject.toml` and `README.md`; remove the nonexistent `fix_loop_start(dry_run=...)` argument |
 | Source packages | Keep existing subsystem boundaries; no superseded implementation was established |
 | Regression tests | Retain historical defect IDs and fixtures; they protect fixes rather than duplicate production code |
 | Prompt files | Retain distinct role prompts and shared fix-author prompt; registry references them |

@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -93,13 +95,50 @@ def _candidate_paths(browser_name: str) -> list[str]:
     return []
 
 
+def extract_browser_overrides(
+    answers: Mapping[str, Any] | None,
+    *,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    """Extract normalized browser executable path overrides from questionnaire answers."""
+    overrides: dict[str, str] = {}
+    if answers:
+        for key, value in answers.items():
+            lower_key = str(key).strip().lower()
+            if not lower_key.endswith("_path") or lower_key == "project_path":
+                continue
+            if value is None:
+                continue
+            cleaned = str(value).strip()
+            if not cleaned:
+                continue
+            browser_name = lower_key.removesuffix("_path").strip()
+            if browser_name:
+                overrides[browser_name] = cleaned
+    if extra:
+        for key, value in extra.items():
+            if value is None:
+                continue
+            cleaned = str(value).strip()
+            if not cleaned:
+                continue
+            browser_name = str(key).strip().lower().removesuffix("_path")
+            if browser_name:
+                overrides[browser_name] = cleaned
+    return overrides
+
+
 def discover_browsers(
     overrides: dict[str, str] | None = None,
     *,
     probe_versions: bool = False,
 ) -> list[BrowserInstall]:
     """Detect Chrome, Brave, and Helium installations on the host machine."""
-    custom = {k.lower(): v for k, v in (overrides or {}).items() if v}
+    custom = {
+        k.strip().lower(): str(v).strip()
+        for k, v in (overrides or {}).items()
+        if v is not None and str(v).strip()
+    }
     exe_names = {"chrome": "chrome.exe", "brave": "brave.exe", "helium": "helium.exe"}
     results: list[BrowserInstall] = []
 
@@ -107,9 +146,21 @@ def discover_browsers(
     for name in ordered_names:
         resolved: str | None = None
         note = ""
-        if name in custom and Path(custom[name]).is_file():
-            resolved = str(Path(custom[name]).resolve())
-            note = "User-supplied executable path."
+        if name in custom:
+            supplied = Path(custom[name])
+            if supplied.is_file():
+                resolved = str(supplied.resolve())
+                note = "User-supplied executable path."
+            else:
+                results.append(
+                    BrowserInstall(
+                        name=name,
+                        executable="",
+                        found=False,
+                        notes=f"User-supplied {name}_path not found: {custom[name]}",
+                    )
+                )
+                continue
         exe_name = exe_names.get(name, f"{name}.exe")
         if not resolved:
             which_hit = shutil.which(name) or shutil.which(exe_name)

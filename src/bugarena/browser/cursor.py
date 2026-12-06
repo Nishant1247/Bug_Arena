@@ -7,11 +7,7 @@ import contextlib
 import os
 import re
 import secrets
-import shutil
-import signal
-import stat
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Sequence
@@ -23,6 +19,8 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field
 
 from bugarena.browser.cdp import CDPClient
+from bugarena.core.filesystem import remove_readonly_tree
+from bugarena.core.process import kill_process_tree
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -184,41 +182,6 @@ class AccessPolicy(BaseModel):
 
 def _spawn_browser_proc(args: list[str], kwargs: dict[str, Any]) -> subprocess.Popen[str]:
     return subprocess.Popen(args, **kwargs)
-
-
-def _kill_proc_tree(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=5.0,
-                check=False,
-            )
-    else:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(OSError):
-            proc.kill()
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        proc.wait(timeout=3.0)
-
-
-def _remove_tree(path: Path) -> None:
-    if not path.exists():
-        return
-
-    def _on_err(func, p, _exc):
-        with contextlib.suppress(OSError):
-            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
-            func(p)
-
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_on_err)
-    else:
-        shutil.rmtree(path, onerror=_on_err)
 
 
 @dataclass
@@ -412,10 +375,10 @@ class BrowserCursor:
                 with contextlib.suppress(Exception):
                     await cdp.close()
             if proc is not None:
-                _kill_proc_tree(proc)
+                kill_process_tree(proc)
             if cleanup_profile:
                 with contextlib.suppress(OSError):
-                    _remove_tree(profile_dir)
+                    remove_readonly_tree(profile_dir)
             raise
 
     async def inject_visual_badge(self) -> None:
@@ -450,7 +413,7 @@ class BrowserCursor:
         policy: AccessPolicy,
         robots_disallow: Sequence[str] | None = None,
         blocked_ports: Sequence[int] | None = None,
-        readiness_timeout: float = 8.0,
+        readiness_timeout: float = 15.0,
     ) -> dict[str, Any]:
         policy.assert_action_allowed(
             "navigate",
@@ -482,22 +445,34 @@ class BrowserCursor:
         while time.monotonic() < deadline:
             if len(self.cdp.events.get("Page.loadEventFired", [])) > load_before:
                 loaded = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            probe_timeout = min(0.75, max(0.15, remaining * 0.45))
             with contextlib.suppress(Exception):
-                st = await self.cdp.send(
-                    "Runtime.evaluate",
-                    {
-                        "expression": "({state: document.readyState, href: window.location.href})",
-                        "returnByValue": True,
-                    },
+                st = await asyncio.wait_for(
+                    self.cdp.send(
+                        "Runtime.evaluate",
+                        {
+                            "expression": "({state: document.readyState, href: window.location.href})",
+                            "returnByValue": True,
+                        },
+                    ),
+                    timeout=probe_timeout,
                 )
                 val = st.get("result", {}).get("value") or {}
                 if isinstance(val, dict) and str(val.get("href", "")).startswith(("http://", "https://")):
                     final_href = str(val["href"])
                     if val.get("state") == "complete":
                         loaded = True
+            if len(self.cdp.events.get("Page.loadEventFired", [])) > load_before:
+                loaded = True
             if loaded:
                 break
-            await asyncio.sleep(0.1)
+            sleep_for = min(0.1, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                await asyncio.sleep(sleep_for)
         if not loaded:
             raise TimeoutError(f"Timed out waiting for page load readiness on {url}")
         policy.assert_action_allowed(
@@ -531,8 +506,13 @@ class BrowserCursor:
                     self.cdp = None
             finally:
                 if self._proc is not None:
-                    _kill_proc_tree(self._proc)
+                    kill_process_tree(self._proc)
                     self._proc = None
                 if self._cleanup_profile:
-                    with contextlib.suppress(OSError):
-                        _remove_tree(self.profile_dir)
+                    for attempt in range(30):
+                        with contextlib.suppress(OSError):
+                            remove_readonly_tree(self.profile_dir)
+                        if not self.profile_dir.exists():
+                            break
+                        if attempt < 29:
+                            await asyncio.sleep(0.2)

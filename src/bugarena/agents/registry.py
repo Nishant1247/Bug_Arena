@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from functools import lru_cache
 from pathlib import Path
 
 from bugarena.agents.base import AgentSpec
@@ -95,10 +97,11 @@ PRECISION_QA_ROLES: tuple[str, ...] = (
 )
 
 
-def _load_prompt_text(role_name: str) -> str:
+@lru_cache(maxsize=256)
+def _load_prompt_cached(prompts_dir: str, role_name: str, mtime_ns: int) -> str:
     fname = _PROMPT_FILENAME_OVERRIDES.get(role_name, f"{role_name.replace('-', '_')}.md")
-    path = PROMPTS_DIR / fname
-    if path.is_file():
+    path = Path(prompts_dir) / fname
+    if mtime_ns >= 0 and path.is_file():
         return path.read_text(encoding="utf-8")
     return (
         f"# Role: {role_name}\n"
@@ -106,6 +109,18 @@ def _load_prompt_text(role_name: str) -> str:
         "provide inputs -> expected -> actual repro, do not repeat ledger entries, "
         "mark unexecuted claims STATIC, output FindingDraft JSON."
     )
+
+
+def _load_prompt_text(role_name: str) -> str:
+    fname = _PROMPT_FILENAME_OVERRIDES.get(role_name, f"{role_name.replace('-', '_')}.md")
+    path = PROMPTS_DIR / fname
+    mtime_ns = path.stat().st_mtime_ns if path.is_file() else -1
+    return _load_prompt_cached(os.fspath(PROMPTS_DIR), role_name, mtime_ns)
+
+
+def clear_registry_cache() -> None:
+    """Clear the cached agent prompt file contents."""
+    _load_prompt_cached.cache_clear()
 
 
 def build_agent_registry() -> dict[str, AgentSpec]:
@@ -124,8 +139,15 @@ def build_agent_registry() -> dict[str, AgentSpec]:
 
 
 def get_agent_spec(name: str) -> AgentSpec:
-    """Lookup a single AgentSpec by role name."""
-    reg = build_agent_registry()
-    if name not in reg:
-        raise KeyError(f"Unknown agent role '{name}'. Available: {sorted(reg)}")
-    return reg[name]
+    """Lookup a single AgentSpec by role name without loading unrelated prompt files."""
+    tools = AGENT_TOOL_MAP.get(name)
+    if tools is None:
+        raise KeyError(f"Unknown agent role '{name}'. Available: {sorted(AGENT_TOOL_MAP)}")
+    return AgentSpec(
+        name=name,
+        role_prompt=_load_prompt_text(name),
+        allowed_tools=tools,
+        output_schema="FindingDraft",
+        model_pref=None,
+        timeout=60.0,
+    )

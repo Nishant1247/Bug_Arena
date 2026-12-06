@@ -30,7 +30,7 @@ def test_ecc_029_scrub_sensitive_data_order_slashes_and_tokens():
     s2 = scrub_sensitive_data("C:/Users/alice/work/a.py")
     assert "alice" not in s2 and s2 == "[REDACTED_PATH]/work/a.py"
 
-    s3 = scrub_sensitive_data("d:/MCP server/src/a.py", base_dir="d:\\MCP server")
+    s3 = scrub_sensitive_data("d:/example_repo/src/a.py", base_dir="d:\\example_repo")
     assert s3 == "[WORKSPACE]/src/a.py"
 
     tokens = "xoxb-1234567890-abcdef glpat-abcdefghijklmnop hf_1234567890abcdefghij AIzaShort123456789012"

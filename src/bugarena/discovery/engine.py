@@ -2,30 +2,52 @@
 
 from __future__ import annotations
 
-import os
+import re
 import uuid
 from pathlib import Path
 
+from bugarena.core.filesystem import DEFAULT_EXCLUDED_DIRS, iter_repo_files
+from bugarena.core.redaction import scrub_sensitive_data
 from bugarena.discovery.ast_analyzer import locate_faulty_ast_slice
-from bugarena.discovery.ecc_heuristics import detect_ecc_suspects
+from bugarena.discovery.ecc_heuristics import _is_test_rel_path, detect_ecc_suspects
 from bugarena.discovery.log_parser import parse_python_traceback
 from bugarena.models.bug import BugSpec, FaultTrace, SuspectLocation
-from bugarena.sandbox.security import scrub_sensitive_data
 
 ALLOWED_SOURCE_EXTENSIONS = frozenset({".py", ".pyi"})
-EXCLUDED_DIR_PARTS = frozenset({
-    ".git",
-    ".venv",
-    "venv",
-    ".ssh",
-    ".aws",
-    "__pycache__",
-    "node_modules",
-    ".pytest_cache",
-    ".ruff_cache",
-    "build",
-    "dist",
-    ".bugarena",
+EXCLUDED_DIR_PARTS = DEFAULT_EXCLUDED_DIRS
+
+_MISSING_MODULE_RE = re.compile(
+    r"(?:ModuleNotFoundError|ImportError):\s*No module named\s+['\"]?([A-Za-z_][\w.]*)['\"]?"
+)
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_HINT_STOPWORDS = frozenset({
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "bug",
+    "by",
+    "error",
+    "errors",
+    "fail",
+    "fails",
+    "for",
+    "from",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "when",
+    "with",
+    "wrong",
 })
 
 
@@ -46,26 +68,82 @@ def _is_safe_source_path(rel_or_abs: Path, resolved: Path, repo_root: Path) -> b
 def _build_repo_source_index(repo_root: Path) -> dict[str, list[tuple[str, Path]]]:
     """Walk repo_root once pruning excluded directories and map filename -> [(rel_posix, resolved)]."""
     by_name: dict[str, list[tuple[str, Path]]] = {}
-    for root, dirs, files in os.walk(repo_root):
-        dirs[:] = sorted(
-            d for d in dirs if not d.startswith(".env") and d not in EXCLUDED_DIR_PARTS
-        )
-        root_p = Path(root)
-        for fname in sorted(files):
-            if fname.startswith(".env"):
-                continue
-            full_p = root_p / fname
-            if full_p.suffix.lower() not in ALLOWED_SOURCE_EXTENSIONS:
-                continue
-            try:
-                resolved = full_p.resolve()
-                if not _is_safe_source_path(full_p, resolved, repo_root):
-                    continue
-                rel_posix = resolved.relative_to(repo_root).as_posix()
-                by_name.setdefault(fname, []).append((rel_posix, resolved))
-            except (OSError, ValueError):
-                continue
+    for rel_posix, resolved in iter_repo_files(
+        repo_root,
+        excluded_dirs=EXCLUDED_DIR_PARTS,
+        suffixes=ALLOWED_SOURCE_EXTENSIONS,
+        exclude_dotenv=True,
+    ):
+        by_name.setdefault(resolved.name, []).append((rel_posix, resolved))
     return by_name
+
+
+def _split_ident_tokens(text: str) -> set[str]:
+    """Split snake_case and CamelCase identifiers into lowercase normalized tokens/stems."""
+    out: set[str] = set()
+    for raw in _IDENT_TOKEN_RE.findall(text):
+        spaced = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", raw)
+        for part in spaced.lower().split("_"):
+            if len(part) < 3 or part in _HINT_STOPWORDS:
+                continue
+            out.add(part)
+            if len(part) > 4 and part.endswith("s"):
+                out.add(part[:-1])
+    return out
+
+
+def _extract_hint_terms(hint: str) -> tuple[set[str], set[str]]:
+    """Extract (raw_identifiers, normalized_tokens) from a user/bug hint string."""
+    raw_ids = {
+        tok.lower()
+        for tok in _IDENT_TOKEN_RE.findall(hint)
+        if len(tok) >= 2 and tok.lower() not in _HINT_STOPWORDS
+    }
+    tokens = _split_ident_tokens(hint)
+    return raw_ids, tokens
+
+
+def _score_hint_match(
+    suspect: SuspectLocation,
+    raw_ids: set[str],
+    tokens: set[str],
+) -> float:
+    """Compute a general identifier/token relevance score between hint terms and a suspect."""
+    if not raw_ids and not tokens:
+        return 0.0
+
+    score = 0.0
+    func_lower = suspect.function_name.lower()
+    if func_lower and func_lower != "<module>":
+        func_parts = [p for p in func_lower.split(".") if p]
+        if func_lower in raw_ids or any(p in raw_ids for p in func_parts):
+            score += 1.0
+        func_tokens = _split_ident_tokens(func_lower)
+        if func_tokens:
+            score += 0.35 * len(func_tokens & tokens)
+
+    rel_parts = [
+        p
+        for p in suspect.file_path.replace("\\", "/").split("/")
+        if p and p not in {"src", "tests", "test"}
+    ]
+    path_tokens: set[str] = set()
+    for part in rel_parts:
+        stem = Path(part).stem.lower()
+        if stem in raw_ids:
+            score += 0.5
+        path_tokens.update(_split_ident_tokens(stem))
+    if path_tokens:
+        score += 0.30 * len(path_tokens & tokens)
+
+    if suspect.code_snippet:
+        snip_tokens = _split_ident_tokens(suspect.code_snippet)
+        score += min(0.45, 0.15 * len(snip_tokens & tokens))
+
+    meta_tokens = _split_ident_tokens(f"{suspect.bug_type} {suspect.reasoning}")
+    score += min(0.30, 0.10 * len(meta_tokens & tokens))
+
+    return round(score, 4)
 
 
 def _suffix_overlap_score(frame_parts: tuple[str, ...], repo_rel_parts: tuple[str, ...]) -> int:
@@ -131,6 +209,31 @@ class BugDiscoveryEngine:
         quality = 0.9 if best_overlap >= 2 else 0.72
         return best_path, quality
 
+    def _is_external_missing_dependency(self, error_log: str) -> bool:
+        """Return True when error_log fails on a missing module absent from repo_path."""
+        matches = _MISSING_MODULE_RE.findall(error_log or "")
+        if not matches:
+            return False
+        index = self._get_source_index()
+        repo_rels = [
+            rel_posix
+            for entries in index.values()
+            for rel_posix, _resolved in entries
+        ]
+        for mod_name in matches:
+            top_pkg = mod_name.split(".", 1)[0]
+            if not top_pkg:
+                continue
+            in_repo = (
+                f"{top_pkg}.py" in index
+                or any(top_pkg in rel.split("/") for rel in repo_rels)
+                or (self.repo_path / top_pkg).is_dir()
+                or (self.repo_path / "src" / top_pkg).is_dir()
+            )
+            if not in_repo:
+                return True
+        return False
+
     def discover_from_trace(
         self,
         error_log: str,
@@ -140,6 +243,7 @@ class BugDiscoveryEngine:
         """
         Analyze an error log/traceback and produce a structured BugSpec with deduplicated suspects.
         """
+        hint_clean = (hint or "").strip()
         traces = parse_python_traceback(error_log)
         suspects: list[SuspectLocation] = []
         seen_keys: set[tuple[str, str, tuple[int, int]]] = set()
@@ -196,13 +300,17 @@ class BugDiscoveryEngine:
                 )
             )
 
-            if len(suspects) >= max_candidates:
+            if not hint_clean and len(suspects) >= max_candidates:
                 break
 
-        if len(suspects) < max_candidates:
+        need_ecc = len(suspects) < max_candidates or (
+            bool(hint_clean) and all(_is_test_rel_path(s.file_path) for s in suspects)
+        )
+        if need_ecc and not (not suspects and self._is_external_missing_dependency(error_log)):
+            ecc_limit = max(max_candidates * 4, 20) if hint_clean else max_candidates
             ecc_suspects = detect_ecc_suspects(
                 self.repo_path,
-                max_candidates=max_candidates,
+                max_candidates=ecc_limit,
                 excluded_dirs=EXCLUDED_DIR_PARTS,
             )
             for ecc_suspect in ecc_suspects:
@@ -215,8 +323,38 @@ class BugDiscoveryEngine:
                     continue
                 seen_keys.add(dedupe_key)
                 suspects.append(ecc_suspect)
-                if len(suspects) >= max_candidates:
+                if not hint_clean and len(suspects) >= max_candidates:
                     break
+
+        if hint_clean and suspects:
+            raw_ids, tokens = _extract_hint_terms(hint_clean)
+            scored: list[tuple[int, SuspectLocation, float]] = []
+            has_non_test_hit = False
+            for idx, s in enumerate(suspects):
+                h_score = _score_hint_match(s, raw_ids, tokens)
+                if h_score > 0:
+                    boost = min(0.12, max(0.01, round(h_score * 0.08, 2)))
+                    updated = s.model_copy(
+                        update={"confidence": round(min(1.0, s.confidence + boost), 2)}
+                    )
+                    if not _is_test_rel_path(updated.file_path):
+                        has_non_test_hit = True
+                else:
+                    updated = s
+                scored.append((idx, updated, h_score))
+
+            if has_non_test_hit:
+                scored.sort(
+                    key=lambda item: (
+                        1 if _is_test_rel_path(item[1].file_path) else 0,
+                        -item[1].confidence,
+                        -item[2],
+                        item[0],
+                    )
+                )
+            suspects = [item[1] for item in scored[:max_candidates]]
+        else:
+            suspects = suspects[:max_candidates]
 
         scrubbed_traces = [
             FaultTrace(

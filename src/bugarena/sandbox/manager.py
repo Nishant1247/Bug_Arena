@@ -1,15 +1,14 @@
 """Sandbox workspace lifecycle management and patch application."""
 
-import os
 import re
 import shutil
-import stat
-import sys
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from bugarena.core.diff import parse_diff_header_path
+from bugarena.core.filesystem import remove_readonly_tree
 from bugarena.sandbox.security import validate_safe_path
 
 
@@ -76,28 +75,12 @@ class EphemeralSandboxManager:
             )
             yield temp_dir
         finally:
-            def _handle_remove_readonly(func, path, _exc):
-                try:
-                    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-                    func(path)
-                except OSError:
-                    pass
-
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(temp_dir, onexc=_handle_remove_readonly)
-            else:
-                shutil.rmtree(temp_dir, onerror=_handle_remove_readonly)
+            remove_readonly_tree(temp_dir)
 
     @staticmethod
     def _clean_diff_path(raw_header_rest: str, prefix: str) -> str:
         """Strip optional timestamps/quotes/whitespace and remove a/ or b/ prefix once."""
-        # Unified diffs often carry `path\t2026-01-01 ...`
-        path_part = raw_header_rest.split("\t", 1)[0].strip()
-        if path_part.endswith('"') and path_part.startswith('"'):
-            path_part = path_part[1:-1]
-        if path_part == "/dev/null":
-            return "/dev/null"
-        return path_part.removeprefix(prefix)
+        return parse_diff_header_path(raw_header_rest, prefix, strict=False)
 
     def apply_patch(self, sandbox_path: Path, patch_diff: str) -> None:
         """
@@ -163,6 +146,10 @@ class EphemeralSandboxManager:
                                 old_seen += 1
                                 hunk_lines.append(hl)
                             elif hl.startswith("+"):
+                                if is_delete:
+                                    raise ValueError(
+                                        f"Deletion patch for '{target_rel}' cannot contain '+' lines"
+                                    )
                                 new_seen += 1
                                 hunk_lines.append(hl)
                             elif hl.startswith(" ") or hl == "":
@@ -183,8 +170,13 @@ class EphemeralSandboxManager:
 
                 new_content = self._apply_hunks(original_lines, hunks)
                 if is_delete:
-                    if target_file.exists() and not new_content:
-                        target_file.unlink()
+                    if new_content:
+                        raise ValueError(
+                            f"Deletion patch for '{target_rel}' leaves {len(new_content)} line(s) remaining"
+                        )
+                    if not target_file.exists():
+                        raise ValueError(f"Cannot delete nonexistent file '{target_rel}'")
+                    target_file.unlink()
                 else:
                     target_file.parent.mkdir(parents=True, exist_ok=True)
                     rendered = "\n".join(new_content)

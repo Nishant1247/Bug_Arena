@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bugarena.models.agent import CandidatePatch
 from bugarena.models.bug import BugSpec
 from bugarena.models.repro import ReproTestSpec
+
+
+class EvidenceRecord(BaseModel):
+    """Executed sandbox verification evidence for a candidate patch."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    files_read: tuple[str, ...] = ()
+    commands_run: tuple[str, ...] = ()
+    observed_output: str = ""
 
 
 class PatchEvaluation(BaseModel):
@@ -24,6 +36,8 @@ class PatchEvaluation(BaseModel):
     score: float = Field(ge=0.0, le=100.0)
     disqualified: bool = False
     disqualification_reason: str | None = None
+    verification_status: Literal["verified", "unverified"] = "unverified"
+    evidence: EvidenceRecord | None = None
 
     @model_validator(mode="after")
     def _validate_eval_invariants(self) -> PatchEvaluation:

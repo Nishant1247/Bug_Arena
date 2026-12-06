@@ -8,6 +8,7 @@ import re
 import uuid
 from collections.abc import Sequence
 
+from bugarena.core.diff import parse_diff_header_path
 from bugarena.models.agent import CandidatePatch, PersonaType
 
 HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -19,21 +20,10 @@ class PatchValidationError(Exception):
 
 def _parse_header_path(raw_rest: str, prefix: str) -> str:
     """Extract, unquote, strip prefix once, and normalize a diff header path."""
-    part = raw_rest.split("\t", 1)[0].strip()
-    if len(part) >= 2 and part[0] == '"' and part[-1] == '"':
-        part = part[1:-1]
-    if part == "/dev/null":
-        return "/dev/null"
-
-    part = part.replace("\\", "/").removeprefix(prefix)
-
-    if not part or part.startswith("/") or re.match(r"^[A-Za-z]:", part):
-        raise PatchValidationError(f"Invalid or absolute path in diff header: {raw_rest!r}")
-
-    norm = posixpath.normpath(part)
-    if norm in (".", "..") or norm.startswith("../") or "/../" in f"/{norm}/":
-        raise PatchValidationError(f"Path traversal disallowed in diff header: {raw_rest!r}")
-    return norm
+    try:
+        return parse_diff_header_path(raw_rest, prefix, strict=True)
+    except ValueError as exc:
+        raise PatchValidationError(str(exc)) from exc
 
 
 def _is_protected_match(protected: str, modified: str) -> bool:
@@ -71,6 +61,7 @@ def parse_and_validate_patch(
     lines_deleted = 0
     in_file = False
     in_hunk = False
+    is_file_delete = False
 
     i = 0
     while i < len(lines):
@@ -83,12 +74,17 @@ def parse_and_validate_patch(
         if is_paired_header:
             old_p = _parse_header_path(line[4:], "a/")
             new_p = _parse_header_path(lines[i + 1][4:], "b/")
+            if old_p == "/dev/null" and new_p == "/dev/null":
+                raise PatchValidationError(
+                    "Invalid diff header: both source and target cannot be /dev/null"
+                )
             if old_p != "/dev/null":
                 modified_files.add(old_p)
             if new_p != "/dev/null":
                 modified_files.add(new_p)
             in_file = True
             in_hunk = False
+            is_file_delete = new_p == "/dev/null"
             i += 2
             continue
 
@@ -102,6 +98,10 @@ def parse_and_validate_patch(
 
         if in_hunk:
             if line.startswith("+"):
+                if is_file_delete:
+                    raise PatchValidationError(
+                        "Invalid deletion diff: '+++ /dev/null' hunk cannot contain '+' lines"
+                    )
                 lines_added += 1
             elif line.startswith("-"):
                 lines_deleted += 1

@@ -2,12 +2,12 @@
 
 import os
 import shutil
-import signal
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from bugarena.core.process import kill_process_tree as _kill_process_tree
 from bugarena.models.repro import ExecutionOutcome
 from bugarena.sandbox.security import (
     BLOCKED_ENV_EXACT,
@@ -129,22 +129,7 @@ def run_sandboxed_command(
                 timed_out=False,
             )
         except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    check=False,
-                )
-            else:
-                killpg = getattr(os, "killpg", None)
-                sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-                try:
-                    if killpg is not None:
-                        killpg(proc.pid, sigkill)
-                    else:
-                        proc.kill()
-                except OSError:
-                    proc.kill()
+            _kill_process_tree(proc, wait_timeout=None)
             try:
                 stdout, stderr = proc.communicate(timeout=2.0)
             except subprocess.TimeoutExpired:

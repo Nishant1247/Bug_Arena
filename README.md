@@ -241,6 +241,6 @@ See the [tool reference](docs/tools.md) for arguments and defaults. Expand a gro
 
 - **[ChatGPT by OpenAI](https://chatgpt.com/)** — AI-assisted repository review, documentation, organization, and validation through Codex, under the repository owner's direction.
 
-This repository does not include a license file.
+Licensed under the [MIT License](LICENSE).
 
 [Back to top ↑](#bugarena-mcp)

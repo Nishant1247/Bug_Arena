@@ -7,6 +7,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from bugarena.core.atomic_io import atomic_write_text
+from bugarena.core.markdown import escape_md_cell
+
 ALL_PANELS: tuple[str, ...] = (
     "Elements",
     "Console",
@@ -99,10 +102,9 @@ class InspectCoverageMatrix:
             p = self._panels[panel_name]
             status = "SKIPPED_BY_USER" if p.skipped_by_user else ("COVERED" if p.covered else "NOT COVERED")
             ev = ", ".join(p.evidence_ids) if p.evidence_ids else "-"
-            safe_reason = p.reason.replace("|", r"\|")
+            safe_reason = escape_md_cell(p.reason)
             lines.append(
                 f"| `{p.panel}` | {status} | {safe_reason} | {ev} | {p.findings_count} |"
             )
         target = self.run_dir / filename
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return target
+        return atomic_write_text(target, "\n".join(lines) + "\n", encoding="utf-8", prefix=".matrix_")

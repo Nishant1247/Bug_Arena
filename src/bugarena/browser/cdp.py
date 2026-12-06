@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -200,9 +201,17 @@ class CDPClient:
                     continue
                 if opcode not in (0x1, 0x2):
                     continue
-                msg = json.loads(data.decode("utf-8", errors="replace"))
+                try:
+                    msg = json.loads(data.decode("utf-8", errors="replace"))
+                except (ValueError, TypeError) as exc:
+                    self.handler_errors.append(f"malformed_json: {exc}")
+                    continue
+                if not isinstance(msg, dict):
+                    self.handler_errors.append(f"non_dict_frame: {type(msg).__name__}")
+                    continue
                 if "id" in msg:
-                    fut = self._pending.pop(msg["id"], None)
+                    msg_id = msg["id"]
+                    fut = self._pending.pop(msg_id, None) if isinstance(msg_id, int) else None
                     if fut and not fut.done():
                         if "error" in msg:
                             fut.set_exception(CDPError(str(msg["error"])))
@@ -262,10 +271,15 @@ class CDPClient:
     async def close(self) -> None:
         if self._recv_task and not self._recv_task.done():
             self._recv_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._recv_task
-            except asyncio.CancelledError:
-                pass
+        current = asyncio.current_task()
+        pending_handlers = [t for t in self._handler_tasks if t is not current and not t.done()]
+        for task in pending_handlers:
+            task.cancel()
+        if pending_handlers:
+            await asyncio.gather(*pending_handlers, return_exceptions=True)
+        self._handler_tasks.clear()
         if self._writer is not None:
             try:
                 self._writer.close()

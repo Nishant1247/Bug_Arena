@@ -11,18 +11,14 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from bugarena.browser.cursor import _CURSOR_COLORS
+from bugarena.core.atomic_io import atomic_write_json
 from bugarena.watch.focus import get_monitors
 
 if TYPE_CHECKING:
     from bugarena.browser.cdp import CDPClient
 
 _VALID_BROWSER_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
-
-_CURSOR_COLORS: dict[str, str] = {
-    "chrome": "#1a73e8",
-    "brave": "#fb542b",
-    "helium": "#10b981",
-}
 
 ANTI_THROTTLE_FLAGS: tuple[str, ...] = (
     "--disable-background-timer-throttling",
@@ -37,10 +33,7 @@ _PREFS_LOCK = threading.Lock()
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_json(path, data, indent=2, prefix=".prefs_")
 
 
 def validate_browser_name(browser_name: str) -> str:

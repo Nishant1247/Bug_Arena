@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from bugarena.core.atomic_io import atomic_write_text
+
 _VERIFY_PY_TEMPLATE = '''"""Offline stdlib-only verifier for a BugArena MCP v2 audit run folder."""
 
 from __future__ import annotations
@@ -12,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -243,20 +244,21 @@ def build_verify_pack(run_dir: Path | str) -> dict[str, Any]:
     vdir.mkdir(parents=True, exist_ok=True)
 
     verify_py = vdir / "verify.py"
-    verify_py.write_text(_VERIFY_PY_TEMPLATE, encoding="utf-8")
+    atomic_write_text(verify_py, _VERIFY_PY_TEMPLATE, prefix=".verify_")
 
     prompt_md = vdir / "VERIFY_PROMPT.md"
-    prompt_md.write_text(_VERIFY_PROMPT_TEMPLATE, encoding="utf-8")
+    atomic_write_text(prompt_md, _VERIFY_PROMPT_TEMPLATE, prefix=".prompt_")
 
     readme_txt = vdir / "README.txt"
-    readme_txt.write_text(
+    atomic_write_text(
+        readme_txt,
         "BugArena Independent Verification Pack\n"
         "=====================================\n"
         "1. Copy this run folder to a read-only location.\n"
         "2. Run: python verify/verify.py (checks evidence/, events/, and replay/ SHA-256 chains)\n"
         "3. Open replay/replay.html offline (self-contained) to scrub timeline frames & interventions.\n"
         "4. Paste verify/VERIFY_PROMPT.md into any coding agent with access only to this folder.\n",
-        encoding="utf-8",
+        prefix=".readme_",
     )
     return {
         "verify_dir": str(vdir),

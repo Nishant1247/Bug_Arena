@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,33 +12,23 @@ from pathlib import Path
 from typing import Any
 
 from bugarena.audit.probes import run_isolated_probe
-from bugarena.sandbox.security import scrub_sensitive_data
+from bugarena.core.filesystem import DEFAULT_EXCLUDED_DIRS, iter_repo_files
+from bugarena.core.redaction import scrub_sensitive_data
+from bugarena.sandbox.security import sanitize_env, validate_safe_path
 
-EXCLUDED_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".pytest_cache",
-    ".ruff_cache",
-    "node_modules",
-    ".bugarena",
-    "bug-report ECC",
-    "bug_report",
-}
+EXCLUDED_DIRS = DEFAULT_EXCLUDED_DIRS
 
 
 def _iter_source_files(repo: Path, suffix: str | None = ".py") -> list[Path]:
-    files: list[Path] = []
-    for path in repo.rglob("*"):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(repo).parts
-        if any(part in EXCLUDED_DIRS or part.startswith(".env") for part in rel_parts):
-            continue
-        if suffix is None or path.suffix == suffix:
-            files.append(path)
-    return sorted(files)
+    return [
+        path
+        for _rel, path in iter_repo_files(
+            repo,
+            excluded_dirs=EXCLUDED_DIRS,
+            suffixes={suffix} if suffix is not None else None,
+            exclude_dotenv=True,
+        )
+    ]
 
 
 def tool_git_ls(repo_path: Path | str) -> list[str]:
@@ -56,21 +47,29 @@ def tool_git_ls(repo_path: Path | str) -> list[str]:
             return [
                 line.strip()
                 for line in res.stdout.splitlines()
-                if line.strip() and not line.strip().startswith((".bugarena/", "bug-report", "bug_report"))
+                if line.strip() and not line.strip().startswith(".bugarena/")
             ]
     except (OSError, subprocess.SubprocessError):
         pass
-    return [p.relative_to(repo).as_posix() for p in _iter_source_files(repo, suffix=None)]
+    return [
+        rel
+        for rel, _path in iter_repo_files(
+            repo, excluded_dirs=EXCLUDED_DIRS, exclude_dotenv=True
+        )
+    ]
 
 
 def tool_ast_scan(repo_path: Path | str, rel_paths: list[str] | None = None) -> dict[str, Any]:
     """Scan Python files via AST for classes, functions, swallowed excepts, and unsafe calls."""
     repo = Path(repo_path).resolve()
-    targets = (
-        [repo / p for p in rel_paths if (repo / p).is_file()]
-        if rel_paths
-        else _iter_source_files(repo, suffix=".py")
-    )
+    if rel_paths is not None:
+        targets: list[Path] = []
+        for p in rel_paths:
+            safe_p = validate_safe_path(repo, p)
+            if safe_p.is_file():
+                targets.append(safe_p)
+    else:
+        targets = _iter_source_files(repo, suffix=".py")
     results: list[dict[str, Any]] = []
     for path in targets:
         rel = path.relative_to(repo).as_posix()
@@ -128,7 +127,15 @@ def tool_ruff_json(repo_path: Path | str, targets: tuple[str, ...] = ("src", "te
     ruff_bin = str(Path(sys.executable).parent / ("ruff.exe" if sys.platform == "win32" else "ruff"))
     cmd = [ruff_bin if Path(ruff_bin).exists() else "ruff", "check", "--output-format=json", *existing_targets]
     try:
-        res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=30.0, check=False)
+        res = subprocess.run(
+            cmd,
+            cwd=str(repo),
+            env=sanitize_env(os.environ, allowlist_only=True),
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=False,
+        )
         issues = json.loads(res.stdout) if res.stdout.strip() else []
         return {"exit_code": res.returncode, "issue_count": len(issues), "issues": issues[:100]}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -138,12 +145,15 @@ def tool_ruff_json(repo_path: Path | str, targets: tuple[str, ...] = ("src", "te
 def tool_radon_cc(repo_path: Path | str, target: str = "src") -> dict[str, Any]:
     """Compute cyclomatic complexity metrics across src/ using radon."""
     repo = Path(repo_path).resolve()
-    target_dir = repo / target if (repo / target).exists() else repo
+    safe_target = validate_safe_path(repo, target, allow_root=True)
+    target_dir = safe_target if safe_target.exists() else repo
     try:
         from radon.complexity import cc_visit
 
         blocks: list[dict[str, Any]] = []
-        for py_file in _iter_source_files(target_dir, suffix=".py"):
+        for _rel_sub, py_file in iter_repo_files(
+            target_dir, excluded_dirs=EXCLUDED_DIRS, suffixes={".py"}, exclude_dotenv=True
+        ):
             rel = py_file.relative_to(repo).as_posix()
             content = py_file.read_text(encoding="utf-8", errors="replace")
             for block in cc_visit(content):
@@ -169,11 +179,23 @@ def tool_grep(
     repo = Path(repo_path).resolve()
     regex = re.compile(pattern)
     matches: list[dict[str, Any]] = []
-    for path in _iter_source_files(repo, suffix=None):
-        rel = path.relative_to(repo).as_posix()
+    walk_root = repo
+    rel_prefix = ""
+    if path_prefix:
+        clean_prefix = path_prefix.replace("\\", "/").lstrip("./")
+        candidate_dir = clean_prefix.rstrip("/")
+        if candidate_dir:
+            safe_dir = validate_safe_path(repo, candidate_dir, allow_root=True)
+            if safe_dir.is_dir() and clean_prefix.endswith("/"):
+                walk_root = safe_dir
+                rel_prefix = safe_dir.relative_to(repo).as_posix() + "/"
+    for rel_sub, path in iter_repo_files(
+        walk_root, excluded_dirs=EXCLUDED_DIRS, exclude_dotenv=True
+    ):
+        rel = f"{rel_prefix}{rel_sub}" if rel_prefix else rel_sub
         if path_prefix and not rel.startswith(path_prefix):
             continue
-        if path.suffix in {".png", ".jpg", ".whl", ".pyc", ".zip"}:
+        if path.suffix.lower() in {".png", ".jpg", ".whl", ".pyc", ".zip"}:
             continue
         for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if regex.search(line):
@@ -193,7 +215,13 @@ def tool_pytest_run(repo_path: Path | str, target: str | None = None, timeout: f
         cmd.extend(["--", target])
     try:
         res = subprocess.run(
-            cmd, cwd=str(repo), capture_output=True, text=True, timeout=timeout, check=False
+            cmd,
+            cwd=str(repo),
+            env=sanitize_env(os.environ, allowlist_only=True),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
         )
         out = scrub_sensitive_data(res.stdout + "\n" + res.stderr, base_dir=repo)
         passed_m = re.search(r"(\d+)\s+passed", out)

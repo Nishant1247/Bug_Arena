@@ -9,20 +9,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bugarena.truth.vault import scrub_evidence_text
+from bugarena.core.redaction import (
+    DEFAULT_SENSITIVE_KEY_RE,
+    redact_sensitive_value,
+    scrub_evidence_text,
+)
 
 _SENSITIVE_ARG_KEYS = ("token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie")
 
 
 def _redact_args_obj(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        return {
-            k: ("[REDACTED]" if any(s in str(k).lower() for s in _SENSITIVE_ARG_KEYS) else _redact_args_obj(v))
-            for k, v in obj.items()
-        }
-    if isinstance(obj, (list, tuple)):
-        return [_redact_args_obj(item) for item in obj]
-    return obj
+    return redact_sensitive_value(
+        obj,
+        key_pattern=DEFAULT_SENSITIVE_KEY_RE,
+        scrub_strings=False,
+        redact_empty=True,
+    )
 
 
 class TranscriptLogger:
@@ -58,6 +60,6 @@ class TranscriptLogger:
             "result_bytes": len(raw_bytes),
             "status": status,
         }
-        with self._lock, self.transcript_path.open("a", encoding="utf-8") as fh:
+        with self._lock, self.transcript_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record) + "\n")
         return record

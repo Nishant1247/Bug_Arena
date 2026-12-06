@@ -11,8 +11,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from bugarena.core.atomic_io import atomic_write_json
+from bugarena.core.redaction import scrub_evidence_text
 from bugarena.truth.scoreboard import AgentScoreboard
-from bugarena.truth.vault import EvidenceVault, scrub_evidence_text
+from bugarena.truth.vault import EvidenceVault
 
 _VALID_CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
 
@@ -190,7 +192,7 @@ class ClaimLedger:
     def _save(self) -> None:
         with self._lock:
             payload = {"claims": [c.model_dump() for c in self._claims.values()]}
-            self.claims_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            atomic_write_json(self.claims_path, payload, indent=2, prefix=".claims_")
 
     @property
     def claims(self) -> tuple[Claim, ...]:
@@ -221,10 +223,11 @@ class ClaimLedger:
 
         cite = CitationChecker.verify_claim_citations(claim, self.vault)
         if not cite["valid"]:
-            self.scoreboard.record_fabrication(claim.found_by, claim_id=claim.id, reason=cite["reason"])
-            rejected = claim.model_copy(update={"status": ClaimStatus.REJECTED})
-            self._claims[claim.id] = rejected
-            self._save()
+            with self._lock:
+                self.scoreboard.record_fabrication(claim.found_by, claim_id=claim.id, reason=cite["reason"])
+                rejected = claim.model_copy(update={"status": ClaimStatus.REJECTED})
+                self._claims[claim.id] = rejected
+                self._save()
             return {"accepted": False, "status": ClaimStatus.REJECTED, "reason": cite["reason"]}
 
         sev, just = apply_site_severity_rubric(
@@ -253,30 +256,33 @@ class ClaimLedger:
             }
         )
         with self._lock:
-            self._claims[stored.id] = stored
             self.scoreboard.record_submission(stored.found_by)
+            self._claims[stored.id] = stored
             self._save()
         return {"accepted": True, "status": stored.status, "claim": stored}
 
     def retract_claim(self, claim_id: str, *, reason: str, by_agent: str) -> Claim:
-        claim = self._claims.get(claim_id)
-        if claim is None:
-            raise KeyError(f"Claim '{claim_id}' not found.")
-        if claim.status in (ClaimStatus.RETRACTED, ClaimStatus.REJECTED):
-            raise ValueError(f"Claim '{claim_id}' is already {claim.status.value} and cannot be retracted again.")
-        updated = claim.model_copy(update={"status": ClaimStatus.RETRACTED})
-        self._claims[claim_id] = updated
-        detail_note = reason if by_agent in (claim.found_by, "self", "") else f"[{by_agent}] {reason}"
-        self.scoreboard.record_outcome(
-            claim.found_by,
-            claim_id=claim_id,
-            confirmed=False,
-            confidence=claim.confidence,
-            retracted=True,
-            detail=detail_note,
-        )
-        self._save()
-        return updated
+        with self._lock:
+            claim = self._claims.get(claim_id)
+            if claim is None:
+                raise KeyError(f"Claim '{claim_id}' not found.")
+            if claim.status in (ClaimStatus.RETRACTED, ClaimStatus.REJECTED):
+                raise ValueError(
+                    f"Claim '{claim_id}' is already {claim.status.value} and cannot be retracted again."
+                )
+            detail_note = reason if by_agent in (claim.found_by, "self", "") else f"[{by_agent}] {reason}"
+            self.scoreboard.record_outcome(
+                claim.found_by,
+                claim_id=claim_id,
+                confirmed=False,
+                confidence=claim.confidence,
+                retracted=True,
+                detail=detail_note,
+            )
+            updated = claim.model_copy(update={"status": ClaimStatus.RETRACTED})
+            self._claims[claim_id] = updated
+            self._save()
+            return updated
 
     def record_verification(
         self,

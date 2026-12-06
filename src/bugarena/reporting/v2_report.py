@@ -14,9 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from bugarena.browser import BrowserCursor, discover_browsers
+from bugarena.core.atomic_io import (
+    atomic_write_bytes,
+    atomic_write_json,
+    atomic_write_text,
+)
+from bugarena.core.markdown import escape_md_cell
+from bugarena.core.redaction import scrub_evidence_text
 from bugarena.sandbox.security import validate_safe_path
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, ClaimStatus, EvidenceVault
-from bugarena.truth.vault import scrub_evidence_text
 
 
 def _minimal_pdf_bytes(title: str, lines: list[str]) -> bytes:
@@ -84,7 +90,7 @@ async def _chromium_render_pdf(html_path: Path, pdf_path: Path, executable: str,
             },
             timeout=25.0,
         )
-        pdf_path.write_bytes(base64.b64decode(pdf_res["data"]))
+        atomic_write_bytes(pdf_path, base64.b64decode(pdf_res["data"]), prefix=".pdf_")
     finally:
         await cursor.close()
 
@@ -139,15 +145,16 @@ def _write_finding_folder(run_dir: Path, claim: Claim, vault: EvidenceVault) -> 
     fdir = validate_safe_path(run_dir, f"findings/{claim.id}")
     ev_sub = fdir / "evidence"
     ev_sub.mkdir(parents=True, exist_ok=True)
-    (fdir / "finding.json").write_text(claim.model_dump_json(indent=2), encoding="utf-8")
+    atomic_write_text(fdir / "finding.json", claim.model_dump_json(indent=2), prefix=".finding_")
 
     steps_md = "\n".join(f"{i}. {st}" for i, st in enumerate(claim.repro_steps, 1)) or "1. Open target URL\n2. Inspect panel evidence"
-    (fdir / "repro.md").write_text(
+    atomic_write_text(
+        fdir / "repro.md",
         f"# Reproduction: {claim.id} — {claim.statement}\n\n"
         f"- **Where Found:** `{json.dumps(claim.where_found)}`\n"
         f"- **Severity:** `{claim.severity}` ({claim.severity_justification})\n\n"
         f"## Steps\n{steps_md}\n",
-        encoding="utf-8",
+        prefix=".repro_",
     )
 
     target_url = str(claim.where_found.get("url") or "http://127.0.0.1")
@@ -177,13 +184,14 @@ def _write_finding_folder(run_dir: Path, claim: Claim, vault: EvidenceVault) -> 
         "if __name__ == '__main__':\n"
         "    print(asyncio.run(replay()))\n"
     )
-    (fdir / "repro_script.py").write_text(repro_py, encoding="utf-8")
+    atomic_write_text(fdir / "repro_script.py", repro_py, prefix=".repro_")
 
-    (fdir / "fix.md").write_text(
+    atomic_write_text(
+        fdir / "fix.md",
         f"# Remediation Guidance: {claim.id}\n\n"
         f"## Recommended Fix\n{claim.fix_guidance or 'Apply input/null guards, secure headers, and accessibility fixes.'}\n\n"
         "## References\n- OWASP Web Security Testing Guide\n- WCAG 2.2 AA\n- MDN Web Docs\n",
-        encoding="utf-8",
+        prefix=".fix_",
     )
 
     for ref in claim.evidence_refs:
@@ -328,7 +336,11 @@ def build_v2_report_bundle(
     else:
         for u in unverified:
             unv_lines.append(f"- `{u.id}` [**{u.status.value}** / `{u.found_by}`] {u.statement} (refs={list(u.evidence_refs)})")
-    (rdir / "unverified_leads.md").write_text("\n".join(unv_lines) + "\n", encoding="utf-8")
+    atomic_write_text(
+        rdir / "unverified_leads.md",
+        "\n".join(unv_lines) + "\n",
+        prefix=".unv_",
+    )
 
     sev_counts: dict[str, int] = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
     for c in confirmed:
@@ -453,9 +465,9 @@ def build_v2_report_bundle(
     for ent in vault.entries():
         lines.append(f"- `{ent.evidence_id}` | `{ent.tool_name}` | `{ent.rel_path}` | `sha256:{ent.sha256}`")
 
-    md_text, _ = scrub_evidence_text("\n".join(lines) + "\n")
+    md_text, _ = scrub_evidence_text("\n".join(lines) + "\n", base_dir=rdir)
     if "md" in formats:
-        (rdir / "REPORT.md").write_text(md_text, encoding="utf-8")
+        atomic_write_text(rdir / "REPORT.md", md_text, prefix=".report_")
 
     cov_parsed = _parse_coverage_matrix_md(cov_txt)
     report_json = {
@@ -471,7 +483,7 @@ def build_v2_report_bundle(
         "watch_summary": watch_summary,
         "findings": [c.model_dump() for c in confirmed],
     }
-    (rdir / "report.json").write_text(json.dumps(report_json, indent=2), encoding="utf-8")
+    atomic_write_json(rdir / "report.json", report_json, indent=2, prefix=".report_")
 
     pdf_engine, pdf_error = _export_pdf(rdir, formats, md_text, confirmed, vault, allow_fallback_pdf)
     return {
@@ -497,7 +509,11 @@ def _export_pdf(rdir: Path, formats: tuple[str, ...] | list[str], md_text: str, 
         installed = [b for b in discover_browsers() if b.found]
         if installed:
             html_tmp = rdir / "_render_report.html"
-            html_tmp.write_text(_render_html_from_report(rdir, md_text, confirmed, vault, screenshot_refs), encoding="utf-8")
+            atomic_write_text(
+                html_tmp,
+                _render_html_from_report(rdir, md_text, confirmed, vault, screenshot_refs),
+                prefix=".html_",
+            )
             try:
                 def _run_pdf() -> None:
                     asyncio.run(_chromium_render_pdf(html_tmp, pdf_path, installed[0].executable, installed[0].name))
@@ -520,13 +536,21 @@ def _export_pdf(rdir: Path, formats: tuple[str, ...] | list[str], md_text: str, 
                 if not allow_fallback_pdf:
                     raise
                 pdf_error = str(exc)
-                pdf_path.write_bytes(_minimal_pdf_bytes("BugArena MCP v2 Report", md_text.splitlines()))
+                atomic_write_bytes(
+                    pdf_path,
+                    _minimal_pdf_bytes("BugArena MCP v2 Report", md_text.splitlines()),
+                    prefix=".pdf_",
+                )
                 pdf_engine = "stdlib_fallback"
             finally:
                 if html_tmp.exists():
                     html_tmp.unlink()
         elif allow_fallback_pdf:
-            pdf_path.write_bytes(_minimal_pdf_bytes("BugArena MCP v2 Report", md_text.splitlines()))
+            atomic_write_bytes(
+                pdf_path,
+                _minimal_pdf_bytes("BugArena MCP v2 Report", md_text.splitlines()),
+                prefix=".pdf_",
+            )
             pdf_engine = "stdlib_fallback"
         else:
             raise RuntimeError("No Chromium browser available for Page.printToPDF.")
@@ -549,9 +573,9 @@ def build_precision_report(run_dir: Path, state: dict[str, Any], formats: list[s
         raise ValueError("Confirmed finding references missing vault evidence.")
 
     def cell(value: Any) -> str:
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             value = ", ".join(map(str, value))
-        return html.escape(str(value)).replace("|", r"\|").replace("\n", " ")
+        return escape_md_cell(value)
 
     lines = ["# Precision QA audit", "", "## Confirmed findings", "",
              "| Priority | Finding | Impact | Evidence | Affected locations |",
@@ -615,10 +639,10 @@ def build_precision_report(run_dir: Path, state: dict[str, Any], formats: list[s
             lines.append(f"- **{label}:** {cell(value)}")
     lines.extend(["", "Precision does not measure recall.", "", "## LEARNED_RULES", ""])
     lines.extend("- " + cell(rule) for rule in report["learned_rules"])
-    md_text = "\n".join(lines) + "\n"
+    md_text, _ = scrub_evidence_text("\n".join(lines) + "\n", base_dir=run_dir)
     if "md" in formats:
-        (run_dir / "REPORT.md").write_text(md_text, encoding="utf-8")
-    (run_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(run_dir / "REPORT.md", md_text, prefix=".report_")
+    atomic_write_json(run_dir / "report.json", report, ensure_ascii=False, indent=2, prefix=".report_")
     engine, error = _export_pdf(run_dir, formats, md_text, [], vault, True, refs)
     return {"run_dir": str(run_dir), "report_md": str(run_dir / "REPORT.md") if "md" in formats else "",
             "report_json": str(run_dir / "report.json"), "report_pdf": str(run_dir / "REPORT.pdf") if "pdf" in formats else "",

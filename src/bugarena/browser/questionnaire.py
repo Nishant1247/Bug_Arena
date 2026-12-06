@@ -5,13 +5,15 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from bugarena.browser.cursor import AccessPolicy, BrowserCursor
-from bugarena.browser.discovery import discover_browsers
+from bugarena.browser.discovery import discover_browsers, extract_browser_overrides
 from bugarena.sandbox.security import validate_safe_path
 
 _VALID_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -76,9 +78,16 @@ def _normalize_watch_prefs(answers: dict[str, Any]) -> dict[str, Any]:
 class SessionManager:
     """Manages session_prepare -> questionnaire -> session_confirm -> active browser cursors."""
 
-    def __init__(self, default_output_root: Path | str = "bugarena_reports"):
+    def __init__(
+        self,
+        default_output_root: Path | str = "bugarena_reports",
+        *,
+        max_sessions: int = 128,
+    ):
         self.default_output_root = Path(default_output_root)
-        self._sessions: dict[str, dict[str, Any]] = {}
+        self._max_sessions = max(1, int(max_sessions))
+        self._lock = threading.RLock()
+        self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     def session_prepare(
         self,
@@ -127,8 +136,9 @@ class SessionManager:
                 raise ValueError(f"Invalid run_id {run_id!r}: must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,63}}$")
         else:
             run_id = f"run_{uuid.uuid4().hex[:8]}"
-        if run_id in self._sessions:
-            raise ValueError(f"Session run_id '{run_id}' already exists.")
+        with self._lock:
+            if run_id in self._sessions:
+                raise ValueError(f"Session run_id '{run_id}' already exists.")
 
         out_cfg = answers.get("output_config") if isinstance(answers.get("output_config"), dict) else {}
         out_root = Path(answers.get("output_dir") or out_cfg.get("output_dir") or self.default_output_root).resolve()
@@ -148,7 +158,7 @@ class SessionManager:
         tools_allowed = answers.get("tools_allowed", tool_filters.get("tools_allowed", "all"))
         raw_denied = answers.get("tools_denied", tool_filters.get("tools_denied", []))
         tools_denied = {raw_denied} if isinstance(raw_denied, str) else set(raw_denied or [])
-        enforce_acl = bool(all_tool_names) or tools_allowed != "all" or bool(tools_denied)
+        enforce_acl = bool(all_tool_names) or (tools_allowed not in ("all", None))
         if tools_allowed == "all" or tools_allowed is None:
             active_tools = [t for t in all_tool_names if t not in tools_denied]
         elif isinstance(tools_allowed, str):
@@ -165,11 +175,7 @@ class SessionManager:
             requested_browsers = [b_clean] if b_clean else []
         else:
             requested_browsers = [str(b).strip().lower() for b in raw_browsers if str(b).strip()]
-        overrides = {
-            k.removesuffix("_path").lower(): str(v)
-            for k, v in answers.items()
-            if k.endswith("_path") and v and k != "project_path"
-        }
+        overrides = extract_browser_overrides(answers)
         detected = {b.name: b for b in discover_browsers(overrides=overrides)}
 
         scope_lines = [
@@ -202,12 +208,18 @@ class SessionManager:
             "watch_prefs": watch_prefs,
             "scope_paths": list(answers.get("scope_paths") or ["/"]),
             "active_tools": active_tools,
+            "tools_denied": sorted(tools_denied),
             "enforce_tool_acl": enforce_acl,
             "cursors": {},
             "scope_file": str(scope_file),
             "profile_warning": profile_warning,
         }
-        self._sessions[run_id] = session_rec
+        with self._lock:
+            if run_id in self._sessions:
+                raise ValueError(f"Session run_id '{run_id}' already exists.")
+            while len(self._sessions) >= self._max_sessions:
+                self._sessions.popitem(last=False)
+            self._sessions[run_id] = session_rec
         return {
             "status": "CONFIRMED",
             "run_id": run_id,
@@ -237,45 +249,46 @@ class SessionManager:
         reason: str = "",
     ) -> dict[str, Any]:
         """Explicitly amend authorized scope/policy after user confirmation (required before scope widening)."""
-        sess = self.get_session(run_id)
-        answers = dict(sess.get("answers", {}))
-        if scope_paths is not None:
-            cleaned = [str(p).strip() for p in scope_paths if str(p).strip()]
-            sess["scope_paths"] = cleaned
-            answers["scope_paths"] = cleaned
-        if allow_subdomains is not None or max_pages is not None:
-            scope = dict(answers.get("scope") or {}) if isinstance(answers.get("scope"), dict) else {}
-            if allow_subdomains is not None:
-                scope["allow_subdomains"] = bool(allow_subdomains)
-            if max_pages is not None:
-                scope["max_pages"] = int(max_pages)
-            answers["scope"] = scope
-        if allow_mutation is not None:
-            answers["access_level"] = "full_access" if allow_mutation else "passive"
-        if max_rps is not None:
-            answers["max_rps"] = float(max_rps)
+        with self._lock:
+            sess = self.get_session(run_id)
+            answers = dict(sess.get("answers", {}))
+            if scope_paths is not None:
+                cleaned = [str(p).strip() for p in scope_paths if str(p).strip()]
+                sess["scope_paths"] = cleaned
+                answers["scope_paths"] = cleaned
+            if allow_subdomains is not None or max_pages is not None:
+                scope = dict(answers.get("scope") or {}) if isinstance(answers.get("scope"), dict) else {}
+                if allow_subdomains is not None:
+                    scope["allow_subdomains"] = bool(allow_subdomains)
+                if max_pages is not None:
+                    scope["max_pages"] = int(max_pages)
+                answers["scope"] = scope
+            if allow_mutation is not None:
+                answers["access_level"] = "full_access" if allow_mutation else "passive"
+            if max_rps is not None:
+                answers["max_rps"] = float(max_rps)
 
-        new_policy = AccessPolicy.from_answers(answers)
-        sess["answers"] = answers
-        sess["policy"] = new_policy
-        scope_file = Path(sess["scope_file"])
-        if scope_file.is_file():
-            with scope_file.open("a", encoding="utf-8") as fh:
-                fh.write(
-                    f"\n## Amendment ({datetime.now(UTC).isoformat(timespec='seconds')})\n"
-                    f"- **Reason:** {reason or 'Explicit user confirmation'}\n"
-                    f"- **Scope Paths:** `{sess.get('scope_paths', ['/'])}`\n"
-                    f"- **Effective Access Level:** `{new_policy.access_level}` | **allow_subdomains:** `{new_policy.allow_subdomains}`\n"
-                )
-        return {
-            "status": "AMENDED",
-            "run_id": run_id,
-            "scope_paths": list(sess.get("scope_paths", ["/"])),
-            "access_level": new_policy.access_level,
-            "allow_subdomains": new_policy.allow_subdomains,
-            "max_pages": new_policy.max_pages,
-            "max_rps": new_policy.max_rps,
-        }
+            new_policy = AccessPolicy.from_answers(answers)
+            sess["answers"] = answers
+            sess["policy"] = new_policy
+            scope_file = Path(sess["scope_file"])
+            if scope_file.is_file():
+                with scope_file.open("a", encoding="utf-8") as fh:
+                    fh.write(
+                        f"\n## Amendment ({datetime.now(UTC).isoformat(timespec='seconds')})\n"
+                        f"- **Reason:** {reason or 'Explicit user confirmation'}\n"
+                        f"- **Scope Paths:** `{sess.get('scope_paths', ['/'])}`\n"
+                        f"- **Effective Access Level:** `{new_policy.access_level}` | **allow_subdomains:** `{new_policy.allow_subdomains}`\n"
+                    )
+            return {
+                "status": "AMENDED",
+                "run_id": run_id,
+                "scope_paths": list(sess.get("scope_paths", ["/"])),
+                "access_level": new_policy.access_level,
+                "allow_subdomains": new_policy.allow_subdomains,
+                "max_pages": new_policy.max_pages,
+                "max_rps": new_policy.max_rps,
+            }
 
     def grant_browsers(
         self,
@@ -285,49 +298,60 @@ class SessionManager:
         overrides: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Update permitted browsers for an active session (e.g., via IDE elicitation)."""
-        sess = self.get_session(run_id)
-        cleaned = [str(b).strip().lower() for b in browsers if str(b).strip()]
-        existing_overrides = {
-            k.removesuffix("_path").lower(): str(v)
-            for k, v in sess.get("answers", {}).items()
-            if k.endswith("_path") and v and k != "project_path"
-        }
-        if overrides:
-            existing_overrides.update({k.lower(): str(v) for k, v in overrides.items() if v})
-            for k, v in overrides.items():
-                if v:
-                    sess["answers"][f"{k.lower()}_path"] = str(v)
-        detected = {b.name: b for b in discover_browsers(overrides=existing_overrides)}
-        sess["browsers"] = list(dict.fromkeys([*sess["browsers"], *cleaned]))
-        sess["answers"]["browsers"] = list(sess["browsers"])
-        sess["detected_browsers"] = {k: v.model_dump() for k, v in detected.items()}
-        scope_file = Path(sess["scope_file"])
-        if scope_file.is_file():
-            txt = scope_file.read_text(encoding="utf-8")
-            updated_line = f"- **Requested Browsers:** `{', '.join(sess['browsers']) if sess['browsers'] else 'None granted'}`"
-            txt = re.sub(r"^- \*\*Requested Browsers:\*\* .*$", updated_line, txt, flags=re.MULTILINE)
-            scope_file.write_text(txt, encoding="utf-8")
-        return sess
+        with self._lock:
+            sess = self.get_session(run_id)
+            cleaned = [str(b).strip().lower() for b in browsers if str(b).strip()]
+            existing_overrides = extract_browser_overrides(sess.get("answers"), extra=overrides)
+            if overrides:
+                for k, v in overrides.items():
+                    if v:
+                        sess["answers"][f"{k.lower()}_path"] = str(v)
+            detected = {b.name: b for b in discover_browsers(overrides=existing_overrides)}
+            sess["browsers"] = list(dict.fromkeys([*sess["browsers"], *cleaned]))
+            sess["answers"]["browsers"] = list(sess["browsers"])
+            sess["detected_browsers"] = {k: v.model_dump() for k, v in detected.items()}
+            scope_file = Path(sess["scope_file"])
+            if scope_file.is_file():
+                txt = scope_file.read_text(encoding="utf-8")
+                updated_line = f"- **Requested Browsers:** `{', '.join(sess['browsers']) if sess['browsers'] else 'None granted'}`"
+                txt = re.sub(r"^- \*\*Requested Browsers:\*\* .*$", updated_line, txt, flags=re.MULTILINE)
+                scope_file.write_text(txt, encoding="utf-8")
+            return sess
+
+    def is_tool_allowed(self, run_id: str, tool_name: str) -> bool:
+        """Check session active_tools and tools_denied ACLs thread-safely."""
+        with self._lock:
+            sess = self.get_session(run_id)
+            if tool_name in sess.get("tools_denied", ()):
+                return False
+            active_tools = sess.get("active_tools")
+            if sess.get("enforce_tool_acl") or (active_tools is not None and len(active_tools) > 0):
+                return tool_name in (active_tools or ())
+            return True
 
     def get_session(self, run_id: str) -> dict[str, Any]:
-        if run_id not in self._sessions:
-            raise KeyError(f"Unknown session run_id '{run_id}'; run session_confirm first.")
-        return self._sessions[run_id]
+        with self._lock:
+            if run_id not in self._sessions:
+                raise KeyError(f"Unknown session run_id '{run_id}'; run session_confirm first.")
+            self._sessions.move_to_end(run_id)
+            return self._sessions[run_id]
 
     def register_cursor(self, run_id: str, cursor: BrowserCursor) -> None:
-        sess = self.get_session(run_id)
-        sess["cursors"][cursor.cursor_name] = cursor
+        with self._lock:
+            sess = self.get_session(run_id)
+            sess["cursors"][cursor.cursor_name] = cursor
 
     def browser_cursor_list(self, run_id: str) -> dict[str, Any]:
-        sess = self.get_session(run_id)
-        items = []
-        for cname, c in sess["cursors"].items():
-            items.append({
-                "cursor": cname,
-                "browser": c.browser_name,
-                "pid": c.pid,
-                "port": c.port,
-                "headless": c.headless,
-                "state": "connected" if c.cdp is not None else "closed",
-            })
-        return {"run_id": run_id, "cursors": items}
+        with self._lock:
+            sess = self.get_session(run_id)
+            items = []
+            for cname, c in sess["cursors"].items():
+                items.append({
+                    "cursor": cname,
+                    "browser": c.browser_name,
+                    "pid": c.pid,
+                    "port": c.port,
+                    "headless": c.headless,
+                    "state": "connected" if c.cdp is not None else "closed",
+                })
+            return {"run_id": run_id, "cursors": items}

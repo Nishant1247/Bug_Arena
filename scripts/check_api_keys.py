@@ -14,6 +14,13 @@ root_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root_dir / "src"))
 
 from bugarena.config import load_env_file
+from bugarena.core.llm_client import (
+    GEMINI_DEFAULT_MODEL,
+    GEMINI_MODEL_URL_TEMPLATE,
+    OLLAMA_TAGS_URL,
+    OPENAI_COMPATIBLE_PROVIDERS,
+    probe_openai_compatible_async,
+)
 
 
 async def check_gemini() -> dict:
@@ -21,7 +28,7 @@ async def check_gemini() -> dict:
     if not key:
         return {"provider": "Google Gemini", "status": "KEY_NOT_FOUND", "message": "GEMINI_API_KEY is not set."}
 
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent"
+    url = GEMINI_MODEL_URL_TEMPLATE.format(model=GEMINI_DEFAULT_MODEL)
     headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     payload = {"contents": [{"role": "user", "parts": [{"text": "Hello"}]}], "generationConfig": {"maxOutputTokens": 5}}
 
@@ -32,7 +39,7 @@ async def check_gemini() -> dict:
             elapsed = time.perf_counter() - start
             if resp.status_code == 200:
                 return {
-                    "provider": "Google Gemini (gemma-4-26b-a4b-it)",
+                    "provider": f"Google Gemini ({GEMINI_DEFAULT_MODEL})",
                     "status": "ONLINE",
                     "latency": f"{elapsed:.2f}s",
                     "message": "Authenticated and responding successfully.",
@@ -49,107 +56,28 @@ async def check_gemini() -> dict:
 
 
 async def check_openai() -> dict:
-    key = os.environ.get("OPENAI_API_KEY")
-    if not key:
-        return {"provider": "OpenAI", "status": "KEY_NOT_FOUND", "message": "OPENAI_API_KEY is not set."}
-
-    url = "https://api.openai.com/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    payload = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 5}
-
-    start = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            elapsed = time.perf_counter() - start
-            if resp.status_code == 200:
-                return {
-                    "provider": "OpenAI (gpt-4o-mini)",
-                    "status": "ONLINE",
-                    "latency": f"{elapsed:.2f}s",
-                    "message": "Authenticated and responding successfully.",
-                }
-            else:
-                return {
-                    "provider": "OpenAI",
-                    "status": "ERROR",
-                    "code": resp.status_code,
-                    "message": resp.text[:120],
-                }
-    except (httpx.HTTPError, OSError) as exc:
-        return {"provider": "OpenAI", "status": "NETWORK_ERROR", "message": str(exc)}
+    return await probe_openai_compatible_async(
+        OPENAI_COMPATIBLE_PROVIDERS["openai"],
+        client_cls=httpx.AsyncClient,
+    )
 
 
 async def check_deepseek() -> dict:
-    key = os.environ.get("DEEPSEEK_API_KEY")
-    if not key:
-        return {"provider": "DeepSeek", "status": "KEY_NOT_FOUND", "message": "DEEPSEEK_API_KEY is not set."}
-
-    url = "https://api.deepseek.com/chat/completions"
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    payload = {"model": "deepseek-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 5}
-
-    start = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            elapsed = time.perf_counter() - start
-            if resp.status_code == 200:
-                return {
-                    "provider": "DeepSeek (deepseek-chat)",
-                    "status": "ONLINE",
-                    "latency": f"{elapsed:.2f}s",
-                    "message": "Authenticated and responding successfully.",
-                }
-            else:
-                return {
-                    "provider": "DeepSeek",
-                    "status": "ERROR",
-                    "code": resp.status_code,
-                    "message": resp.text[:120],
-                }
-    except (httpx.HTTPError, OSError) as exc:
-        return {"provider": "DeepSeek", "status": "NETWORK_ERROR", "message": str(exc)}
+    return await probe_openai_compatible_async(
+        OPENAI_COMPATIBLE_PROVIDERS["deepseek"],
+        client_cls=httpx.AsyncClient,
+    )
 
 
 async def check_groq() -> dict:
-    key = os.environ.get("GROQ_API_KEY")
-    if not key:
-        return {"provider": "Groq", "status": "KEY_NOT_FOUND", "message": "GROQ_API_KEY is not set."}
-
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    payload = {
-        "model": "qwen/qwen3.8-27b",
-        "messages": [{"role": "user", "content": "Hello"}],
-        "max_tokens": 5,
-    }
-
-    start = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            elapsed = time.perf_counter() - start
-            if resp.status_code == 200:
-                return {
-                    "provider": "Groq (qwen/qwen3.8-27b)",
-                    "status": "ONLINE",
-                    "latency": f"{elapsed:.2f}s",
-                    "message": "Authenticated and responding successfully.",
-                }
-            else:
-                return {
-                    "provider": "Groq",
-                    "status": "ERROR",
-                    "code": resp.status_code,
-                    "message": resp.text[:120],
-                }
-    except (httpx.HTTPError, OSError) as exc:
-        return {"provider": "Groq", "status": "NETWORK_ERROR", "message": str(exc)}
+    return await probe_openai_compatible_async(
+        OPENAI_COMPATIBLE_PROVIDERS["groq"],
+        client_cls=httpx.AsyncClient,
+    )
 
 
 async def check_ollama() -> dict:
-    url = "http://localhost:11434/api/tags"
+    url = OLLAMA_TAGS_URL
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             resp = await client.get(url)
@@ -205,7 +133,7 @@ def _dry_run_results() -> list[dict]:
         {
             "provider": "Local Ollama",
             "status": "DRY_RUN",
-            "message": "Would probe http://localhost:11434/api/tags (live request skipped).",
+            "message": f"Would probe {OLLAMA_TAGS_URL} (live request skipped).",
         }
     )
     return results

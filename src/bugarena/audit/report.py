@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import platform
 import subprocess
 from datetime import UTC, datetime
@@ -12,7 +11,8 @@ from typing import Any
 from bugarena.audit.coverage import CoverageMatrix
 from bugarena.audit.evaluator import AgentScorecard
 from bugarena.audit.ledger import EvidenceType, Finding, FindingLedger, FindingState, SeverityLevel
-from bugarena.sandbox.security import scrub_sensitive_data
+from bugarena.core.atomic_io import atomic_write_json, atomic_write_text
+from bugarena.core.redaction import scrub_sensitive_data
 
 SEVERITY_ORDER = {
     SeverityLevel.CRITICAL: 0,
@@ -249,11 +249,10 @@ def generate_audit_report(
     written_path: str | None = None
     if output_path is not None:
         out_p = Path(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
         if format == "json":
-            out_p.write_text(json.dumps(json_payload, indent=2), encoding="utf-8")
+            atomic_write_json(out_p, json_payload, indent=2, prefix=".audit_rep_")
         else:
-            out_p.write_text(markdown, encoding="utf-8")
+            atomic_write_text(out_p, markdown, prefix=".audit_rep_")
         written_path = str(out_p)
 
     return {

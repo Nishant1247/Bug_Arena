@@ -3,27 +3,12 @@
 from __future__ import annotations
 
 import ast
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from bugarena.core.filesystem import DEFAULT_EXCLUDED_DIRS, iter_repo_files
+from bugarena.core.redaction import scrub_sensitive_data
 from bugarena.models.bug import SuspectLocation
-from bugarena.sandbox.security import scrub_sensitive_data
-
-DEFAULT_EXCLUDED_DIRS = frozenset({
-    ".git",
-    ".venv",
-    "venv",
-    ".ssh",
-    ".aws",
-    "__pycache__",
-    "node_modules",
-    ".pytest_cache",
-    ".ruff_cache",
-    "build",
-    "dist",
-    ".bugarena",
-})
 
 _MUTABLE_CALL_NAMES = frozenset({"list", "dict", "set"})
 _LOG_ATTR_NAMES = frozenset({
@@ -55,41 +40,12 @@ class _SourceFile:
     tree: ast.Module
 
 
-def _is_excluded_part(part: str, excluded_dirs: frozenset[str]) -> bool:
-    return part.startswith(".env") or part in excluded_dirs
-
-
 def _is_test_rel_path(rel_path: str) -> bool:
     parts = rel_path.split("/")
     if parts and parts[0] in {"tests", "test"}:
         return True
     name = parts[-1]
     return name.startswith("test_") or name.endswith("_test.py")
-
-
-def _collect_python_files(
-    repo_root: Path, excluded_dirs: frozenset[str]
-) -> list[tuple[str, Path]]:
-    """Walk repo_root skipping excluded directories and return sorted (rel_posix, abs_path)."""
-    found: list[tuple[str, Path]] = []
-    for root, dirs, files in os.walk(repo_root):
-        dirs[:] = sorted(d for d in dirs if not _is_excluded_part(d, excluded_dirs))
-        root_p = Path(root)
-        for fname in sorted(files):
-            if fname.startswith(".env") or not fname.endswith(".py"):
-                continue
-            full_p = root_p / fname
-            try:
-                resolved = full_p.resolve()
-                if not resolved.is_file() or not resolved.is_relative_to(repo_root):
-                    continue
-                rel = resolved.relative_to(repo_root)
-                if any(_is_excluded_part(p, excluded_dirs) for p in rel.parts):
-                    continue
-                found.append((rel.as_posix(), resolved))
-            except (OSError, ValueError):
-                continue
-    return found
 
 
 def _snippet_for_range(lines: list[str], start: int, end: int, max_lines: int = 12) -> str:
@@ -154,18 +110,94 @@ def _risky_call_reason(call: ast.Call, has_existence_guard: bool) -> str | None:
     return None
 
 
-def _has_existence_guard(node: ast.AST) -> bool:
-    for child in ast.walk(node):
-        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
-            if child.func.attr in {"exists", "is_file", "is_dir"}:
-                return True
-        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
-            if (
-                isinstance(child.func.value, ast.Attribute)
-                and child.func.value.attr == "path"
-                and child.func.attr in {"exists", "isfile", "isdir"}
-            ):
-                return True
+def _extract_target_key(expr: ast.expr) -> str | None:
+    """Normalize a path/file target expression (unwrapping Path(x) / pathlib.Path(x))."""
+    if isinstance(expr, ast.Call):
+        func = expr.func
+        is_path_ctor = (isinstance(func, ast.Name) and func.id == "Path") or (
+            isinstance(func, ast.Attribute) and func.attr == "Path"
+        )
+        if is_path_ctor and expr.args:
+            return _extract_target_key(expr.args[0])
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        base = _extract_target_key(expr.value)
+        if base is not None:
+            return f"{base}.{expr.attr}"
+    try:
+        return ast.unparse(expr)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _extract_existence_guards(test: ast.expr) -> tuple[set[str], set[str]]:
+    """
+    Return (positive_targets, negated_targets) verified by an existence-check condition.
+    """
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        pos, neg = _extract_existence_guards(test.operand)
+        return neg, pos
+
+    if isinstance(test, ast.BoolOp):
+        if isinstance(test.op, ast.And):
+            pos_all: set[str] = set()
+            for val in test.values:
+                pos, _neg = _extract_existence_guards(val)
+                pos_all.update(pos)
+            return pos_all, set()
+        if isinstance(test.op, ast.Or):
+            neg_all: set[str] = set()
+            for val in test.values:
+                _pos, neg = _extract_existence_guards(val)
+                neg_all.update(neg)
+            return set(), neg_all
+        return set(), set()
+
+    if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute):
+        func = test.func
+        if (
+            isinstance(func.value, ast.Attribute)
+            and func.value.attr == "path"
+            and func.attr in {"exists", "isfile", "isdir"}
+            and test.args
+        ):
+            target = _extract_target_key(test.args[0])
+            return ({target}, set()) if target else (set(), set())
+        if func.attr in {"exists", "is_file", "is_dir"} and not test.args:
+            target = _extract_target_key(func.value)
+            return ({target}, set()) if target else (set(), set())
+
+    return set(), set()
+
+
+def _extract_io_call_target(call: ast.Call) -> str | None:
+    """Return the normalized target key for open(...) or obj.{read,write}_{text,bytes}(...)."""
+    func = call.func
+    if isinstance(func, ast.Name) and func.id in _IO_CALL_NAMES:
+        if call.args:
+            return _extract_target_key(call.args[0])
+        for kw in call.keywords:
+            if kw.arg == "file":
+                return _extract_target_key(kw.value)
+        return None
+    if isinstance(func, ast.Attribute) and func.attr in _IO_ATTR_NAMES:
+        return _extract_target_key(func.value)
+    return None
+
+
+def _block_always_exits(stmts: list[ast.stmt]) -> bool:
+    """Return True if sequential execution of stmts always terminates/jumps out of block."""
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+            return True
+        if (
+            isinstance(stmt, ast.If)
+            and stmt.orelse
+            and _block_always_exits(stmt.body)
+            and _block_always_exits(stmt.orelse)
+        ):
+            return True
     return False
 
 
@@ -188,11 +220,10 @@ def _is_trivial_stub_body(body: list[ast.stmt]) -> bool:
         return True
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
         return True
-    if isinstance(stmt, ast.Return) and (
-        stmt.value is None or isinstance(stmt.value, ast.Constant)
-    ):
-        return True
-    return False
+    return bool(
+        isinstance(stmt, ast.Return)
+        and (stmt.value is None or isinstance(stmt.value, ast.Constant))
+    )
 
 
 class _FileHeuristicVisitor(ast.NodeVisitor):
@@ -206,7 +237,7 @@ class _FileHeuristicVisitor(ast.NodeVisitor):
         self._func_stack: list[str] = []
         self._class_stack: list[str] = []
         self._try_depth = 0
-        self._existence_guard_stack: list[bool] = [False]
+        self._guarded_targets: set[str] = set()
 
     def _current_func(self) -> str:
         return self._func_stack[-1] if self._func_stack else "<module>"
@@ -252,13 +283,14 @@ class _FileHeuristicVisitor(ast.NodeVisitor):
         self._check_type_and_contract(node, end_line)
 
         self._func_stack.append(node.name)
-        self._existence_guard_stack.append(_has_existence_guard(node))
+        prev_guarded = self._guarded_targets
         prev_try_depth = self._try_depth
+        self._guarded_targets = set()
         self._try_depth = 0
         for stmt in node.body:
             self.visit(stmt)
         self._try_depth = prev_try_depth
-        self._existence_guard_stack.pop()
+        self._guarded_targets = prev_guarded
         self._func_stack.pop()
 
     def _check_type_and_contract(
@@ -313,10 +345,77 @@ class _FileHeuristicVisitor(ast.NodeVisitor):
                 reasoning=f"Public function '{node.name}' has {'; '.join(issues)}.",
             )
 
-    def visit_Try(self, node: ast.Try) -> None:
-        self._try_depth += 1
+    def _visit_stmt_block(self, stmts: list[ast.stmt]) -> None:
+        saved = set(self._guarded_targets)
+        for stmt in stmts:
+            self.visit(stmt)
+        self._guarded_targets = saved
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        pos, neg = _extract_existence_guards(node.test)
+        base = set(self._guarded_targets)
+
+        self._guarded_targets = base | pos
         for stmt in node.body:
             self.visit(stmt)
+
+        self._guarded_targets = base | neg
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+        post = set(base)
+        body_exits = _block_always_exits(node.body)
+        else_exits = _block_always_exits(node.orelse)
+        if body_exits and not else_exits:
+            post |= neg
+        elif else_exits and not body_exits:
+            post |= pos
+        self._guarded_targets = post
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.visit(node.test)
+        pos, neg = _extract_existence_guards(node.test)
+        base = set(self._guarded_targets)
+        self._guarded_targets = base | pos
+        self.visit(node.body)
+        self._guarded_targets = base | neg
+        self.visit(node.orelse)
+        self._guarded_targets = base
+
+    def visit_Assert(self, node: ast.Assert) -> None:
+        self.visit(node.test)
+        if node.msg is not None:
+            self.visit(node.msg)
+        pos, _neg = _extract_existence_guards(node.test)
+        self._guarded_targets |= pos
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self.visit(node.target)
+        self._visit_stmt_block(node.body)
+        self._visit_stmt_block(node.orelse)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        self.visit(node.target)
+        self._visit_stmt_block(node.body)
+        self._visit_stmt_block(node.orelse)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.visit(node.test)
+        pos, _neg = _extract_existence_guards(node.test)
+        base = set(self._guarded_targets)
+        self._guarded_targets = base | pos
+        for stmt in node.body:
+            self.visit(stmt)
+        self._guarded_targets = base
+        self._visit_stmt_block(node.orelse)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        base = set(self._guarded_targets)
+        self._try_depth += 1
+        self._visit_stmt_block(node.body)
         self._try_depth -= 1
 
         for handler in node.handlers:
@@ -336,17 +435,17 @@ class _FileHeuristicVisitor(ast.NodeVisitor):
                     bug_type="SilentFailure",
                     reasoning=reason,
                 )
-            for stmt in handler.body:
-                self.visit(stmt)
+            self._visit_stmt_block(handler.body)
 
-        for stmt in node.orelse:
-            self.visit(stmt)
-        for stmt in node.finalbody:
-            self.visit(stmt)
+        self._visit_stmt_block(node.orelse)
+        self._visit_stmt_block(node.finalbody)
+        self._guarded_targets = base
 
     def visit_Call(self, node: ast.Call) -> None:
         if self._try_depth == 0:
-            reason = _risky_call_reason(node, self._existence_guard_stack[-1])
+            io_target = _extract_io_call_target(node)
+            has_guard = io_target is not None and io_target in self._guarded_targets
+            reason = _risky_call_reason(node, has_guard)
             if reason:
                 end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
                 self._add(
@@ -389,7 +488,7 @@ def _detect_test_coverage_gaps(
     repo_root: Path,
 ) -> list[SuspectLocation]:
     """Flag public modules/functions in src/ with no matching test_* file or symbol in tests/."""
-    if not src_files:
+    if not src_files or not test_files:
         return []
 
     test_filenames, test_identifiers = _collect_test_coverage_index(test_files)
@@ -465,7 +564,9 @@ def detect_ecc_suspects(
     parsed_src: list[_SourceFile] = []
     parsed_tests: list[_SourceFile] = []
 
-    for rel_posix, abs_path in _collect_python_files(root, excluded_dirs):
+    for rel_posix, abs_path in iter_repo_files(
+        root, excluded_dirs=excluded_dirs, suffixes={".py"}, exclude_dotenv=True
+    ):
         try:
             content = abs_path.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(content)
