@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from bugarena.audit.handbook_workflow import CategoryEvaluationMetrics, compute_per_category_metrics
 from bugarena.audit.ledger import EvidenceType, Finding, FindingState
 
 if TYPE_CHECKING:
@@ -89,3 +90,8 @@ class AgentEvaluator:
                 )
             )
         return cards
+
+    @staticmethod
+    def evaluate_categories(records: list[dict[str, object]]) -> list[CategoryEvaluationMetrics]:
+        """Compute Chapter 23 evaluation metrics per vulnerability category (never blended)."""
+        return compute_per_category_metrics(records)

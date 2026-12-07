@@ -10,6 +10,7 @@ from typing import Any
 
 from bugarena.audit.coverage import CoverageMatrix
 from bugarena.audit.evaluator import AgentScorecard
+from bugarena.audit.handbook_workflow import assess_cvss_risk, compute_per_category_metrics
 from bugarena.audit.ledger import EvidenceType, Finding, FindingLedger, FindingState, SeverityLevel
 from bugarena.core.atomic_io import atomic_write_json, atomic_write_text
 from bugarena.core.redaction import scrub_sensitive_data
@@ -164,24 +165,52 @@ def generate_audit_report(
     if not active:
         lines.append("No active findings.")
     for f in active:
+        risk = assess_cvss_risk(severity=f.proposed_severity.value, impact=f.what_it_does)
+        sanitized_ev = scrub_sensitive_data(f.verification_output or "STATIC observation (not dynamically executed)")[:1200]
         lines.extend([
             f"### {f.id} — {f.title}",
-            f"- **Severity:** {f.proposed_severity.value} ({f.severity_justification}) | **State:** `{f.state.value}` | **Evidence:** `{f.evidence_type.value}`",
-            f"- **Location:** `{f.location.file}:{f.location.line_start}-{f.location.line_end}` (`{f.location.symbol}`)",
-            f"- **Found by:** `{f.found_by}` | **Verified by:** `{f.verified_by or 'pending'}` | **Cross-refs:** `{', '.join(f.cross_refs) or '-'}`",
-            f"- **What it is:** {f.what_it_is}",
-            f"- **What it does:** {f.what_it_does}",
+            f"- **Title:** {f.title}",
+            f"- **Asset:** `{f.location.file}:{f.location.line_start}-{f.location.line_end}` (`{f.location.symbol}`)",
+            f"- **Severity (+ rationale):** {f.proposed_severity.value} ({f.severity_justification}; {risk['cvss_vector']}) | **State:** `{f.state.value}` | **Evidence:** `{f.evidence_type.value}`",
+            f"- **Summary:** {f.what_it_is}",
+            f"- **Prerequisites:** Found by `{f.found_by}` | Verified by `{f.verified_by or 'pending'}` | Cross-refs: `{', '.join(f.cross_refs) or '-'}`",
+            f"- **Steps to reproduce:** Inputs: `{f.repro.inputs}` -> Expected: `{f.repro.expected}` -> Actual: `{f.repro.actual}`",
+            f"- **Expected behavior:** {f.repro.expected}",
+            f"- **Actual behavior:** {f.repro.actual}",
+            f"- **Impact:** {f.what_it_does}",
             f"- **Root cause:** {f.root_cause}",
-            f"- **How to reproduce:** Inputs: `{f.repro.inputs}` -> Expected: `{f.repro.expected}` -> Actual: `{f.repro.actual}`",
-            f"- **Evidence (`{f.evidence_type.value}`):**",
+            f"- **Evidence (`{f.evidence_type.value}`, sanitized):**",
             "```text",
-            scrub_sensitive_data(f.verification_output or "STATIC observation (not dynamically executed)")[:1200],
+            sanitized_ev,
             "```",
-            f"- **Fix applied / commit:** `{f.commit_hash or 'NOT APPLIED (audit/queued)'}`",
-            f"- **Regression test path:** `{f.regression_test_path or f.regression_test_idea}`",
+            f"- **Remediation:** {f.suggested_fix or 'Enforce control at trusted server-side boundary'} (commit: `{f.commit_hash or 'NOT APPLIED (audit/queued)'}`)",
+            f"- **Regression test:** `{f.regression_test_path or f.regression_test_idea}`",
             f"- **Risks:** {f.risks}",
             "",
         ])
+
+    cat_metrics = compute_per_category_metrics([
+        {
+            "category": f.category,
+            "predicted": True,
+            "actual_vulnerable": f.state != FindingState.DISMISSED,
+            "verification_correct": f.state in (FindingState.CONFIRMED, FindingState.FIXED, FindingState.DISMISSED),
+        }
+        for f in findings
+    ])
+    if cat_metrics:
+        lines.extend([
+            "## 3b. Per-Category Evaluation Metrics (Handbook Ch. 23)",
+            "| Category | Cases | TP | FP | FN | Precision | Recall | F1 | FPR | FNR | Verification Acc |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ])
+        for cm in cat_metrics:
+            lines.append(
+                f"| `{cm.category}` | {cm.cases} | {cm.tp} | {cm.fp} | {cm.fn} | "
+                f"{cm.precision:.2f} | {cm.recall:.2f} | {cm.f1_score:.2f} | "
+                f"{cm.false_positive_rate:.2f} | {cm.false_negative_rate:.2f} | {cm.verification_accuracy:.2f} |"
+            )
+        lines.append("")
 
     lines.append("## 4. Appendix A — Dismissed Hypotheses")
     if not dismissed:

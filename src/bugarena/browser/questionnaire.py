@@ -341,6 +341,16 @@ class SessionManager:
             sess = self.get_session(run_id)
             sess["cursors"][cursor.cursor_name] = cursor
 
+    def unregister_cursor(self, run_id: str, cursor_name: str | None = None) -> None:
+        with self._lock:
+            if run_id not in self._sessions:
+                return
+            sess = self._sessions[run_id]
+            if cursor_name is None:
+                sess["cursors"].clear()
+            else:
+                sess["cursors"].pop(cursor_name, None)
+
     def browser_cursor_list(self, run_id: str) -> dict[str, Any]:
         with self._lock:
             sess = self.get_session(run_id)

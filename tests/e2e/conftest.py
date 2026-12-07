@@ -250,7 +250,9 @@ def patch_offline_browser_cursor(monkeypatch: pytest.MonkeyPatch, target_url: st
         headless: bool = True,
         watch_mode: str | None = None,
         window_bounds: Any = None,
+        dedicated_profile: Any = None,
         mediated_network: bool = False,
+        timeout_seconds: float = 12.0,
     ) -> OfflineFakeCursor:
         return OfflineFakeCursor(
             browser_name=browser_name,

@@ -51,6 +51,9 @@ class RunController:
         self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._last_step_cursor = ""
         self._last_step_id = ""
+        self._awaiting_login = False
+        self._login_url = ""
+        self._login_reason = ""
         self._on_mode_change: list[Any] = []
 
     @property
@@ -109,9 +112,38 @@ class RunController:
         self._emit_ctrl("pause", actor=actor, detail=reason or "Paused at step boundary")
         return st
 
+    def request_user_login(
+        self,
+        *,
+        url: str = "",
+        reason: str = "",
+        actor: str = "auth_wall",
+    ) -> ControlState:
+        """Pause execution and surface awaiting_user_login so the MCP user logs in manually."""
+        with self._lock:
+            if self._state != ControlState.STOPPED:
+                self._awaiting_login = True
+                self._login_url = str(url or "")
+                self._login_reason = str(reason or "Authentication required; log in manually in the open browser.")
+                self._state = ControlState.PAUSED
+                self._step_permits = 0
+                self._wake_waiters_locked()
+            st = self._state
+        if self._bus is not None:
+            self._bus.emit(
+                "login_required",
+                message=f"awaiting_user_login: {self._login_reason}",
+                data={"status": "awaiting_user_login", "url": self._login_url, "actor": actor},
+                user_assisted=self.user_assisted,
+            )
+        return st
+
     def resume(self, *, actor: str = "user") -> ControlState:
         with self._lock:
             if self._state != ControlState.STOPPED:
+                self._awaiting_login = False
+                self._login_url = ""
+                self._login_reason = ""
                 self._state = ControlState.RUNNING
                 self._pace = PaceMode.AUTOPILOT
                 self._wake_waiters_locked()
@@ -131,6 +163,9 @@ class RunController:
 
     def stop(self, *, actor: str = "user", reason: str = "") -> ControlState:
         with self._lock:
+            self._awaiting_login = False
+            self._login_url = ""
+            self._login_reason = ""
             self._state = ControlState.STOPPED
             self._step_permits = 0
             self._wake_waiters_locked()
@@ -194,6 +229,10 @@ class RunController:
         with self._lock:
             return {
                 "state": self._state.value,
+                "status": "awaiting_user_login" if self._awaiting_login else self._state.value,
+                "awaiting_user_login": self._awaiting_login,
+                "login_url": self._login_url,
+                "login_reason": self._login_reason,
                 "speed_factor": self._speed_factor,
                 "interaction_mode": self._interaction_mode.value,
                 "pace": self._pace.value,

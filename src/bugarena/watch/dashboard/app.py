@@ -27,6 +27,7 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from bugarena.audit.handbook_workflow import compute_per_category_metrics
 from bugarena.browser.cursor import AccessPolicy
 from bugarena.truth import AgentScoreboard, ClaimLedger, EvidenceVault
 from bugarena.watch.control import InteractionMode, RunController
@@ -223,8 +224,10 @@ class WatchDashboardServer:
             return exp > now
 
     def _build_state(self) -> dict[str, Any]:
+        ctrl_snap = self.controller.snapshot()
         return {
             "run_id": self.run_id,
+            "status": ctrl_snap.get("status", ctrl_snap.get("state", "RUNNING")),
             "elapsed_s": round(time.monotonic() - self._started_ts, 1),
             "layout": self._current_layout,
             "policy": {
@@ -233,13 +236,25 @@ class WatchDashboardServer:
                 "authorization": self.policy.authorization,
                 "access_level": self.policy.access_level,
             },
-            "controller": self.controller.snapshot(),
+            "controller": ctrl_snap,
             "cursors": self.cursors_provider() if self.cursors_provider else [],
             "plan": [s.model_dump() for s in self.plan_manager.list_steps()],
             "proposals": self.plan_manager.suggest_unnecessary_steps(),
             "events": [e.model_dump() for e in self.event_bus.poll()],
             "interventions": self.plan_manager.interventions(),
             "claims": [c.model_dump() for c in (self.ledger.claims if self.ledger else ())],
+            "evaluation_metrics": [
+                m.model_dump()
+                for m in compute_per_category_metrics([
+                    {
+                        "category": c.where_found.get("panel", "General"),
+                        "predicted": True,
+                        "actual_vulnerable": c.status.value in ("CONFIRMED", "UNVERIFIED"),
+                        "verification_correct": c.status.value == "CONFIRMED",
+                    }
+                    for c in (self.ledger.claims if self.ledger else ())
+                ])
+            ],
             "scoreboard": {k: v.model_dump() for k, v in (self.scoreboard.all_scores().items() if self.scoreboard else ())},
         }
 

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from bugarena.audit.handbook_workflow import format_handbook_finding_markdown
 from bugarena.core.atomic_io import atomic_write_text
 from bugarena.core.markdown import escape_md_cell, fenced_markdown_block
 from bugarena.models.bug import BugSpec
@@ -79,6 +80,31 @@ def format_bug_diagnostic_markdown(
         lines.append("")
         lines.append(fenced_markdown_block(repro_spec.test_code, "python"))
         lines.append("")
+
+    if bug_spec.suspects:
+        primary = bug_spec.suspects[0]
+        lines.append("### Structured Finding Summary (Handbook Ch. 24)")
+        lines.append(
+            format_handbook_finding_markdown({
+                "title": f"{primary.bug_type} in {primary.function_name}",
+                "asset": f"{primary.file_path}:L{primary.line_range[0]}-L{primary.line_range[1]}",
+                "severity": "Medium",
+                "severity_rationale": f"Confidence {primary.confidence:.0%}; {primary.reasoning}",
+                "summary": desc,
+                "prerequisites": f"Repository `{bug_spec.repo_path}`",
+                "steps_to_reproduce": [
+                    f"1. Inspect `{primary.file_path}` lines {primary.line_range[0]}-{primary.line_range[1]}.",
+                    "2. Run failing reproduction test.",
+                ],
+                "evidence": bug_spec.error_log[:300] if bug_spec.error_log else primary.code_snippet[:300],
+                "expected_behavior": "Target handles input/state without error or policy violation.",
+                "actual_behavior": primary.reasoning,
+                "impact": "Functional or security defect in affected component.",
+                "root_cause": primary.reasoning,
+                "remediation": "Apply minimal, root-cause fix and validate against regression test.",
+                "regression_test": repro_spec.test_file_path if repro_spec else "Add deterministic unit/regression test.",
+            })
+        )
 
     return "\n".join(lines)
 

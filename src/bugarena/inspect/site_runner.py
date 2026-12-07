@@ -188,6 +188,41 @@ def _find_plan_step(
     return None
 
 
+async def detect_auth_wall(cdp: Any, target_url: str) -> tuple[bool, str, str]:
+    """Detect HTTP 401/403, login-style redirect path, or password form without reading input values."""
+    for ev in reversed(cdp.events.get("Network.responseReceived", [])):
+        if ev.get("type") == "Document":
+            status = ev.get("response", {}).get("status")
+            if status in (401, 403):
+                return True, f"HTTP {status} authentication wall", target_url
+            break
+
+    cur_href = target_url
+    has_pw = False
+    with contextlib.suppress(Exception):
+        res = await cdp.send(
+            "Runtime.evaluate",
+            {
+                "expression": "({href: String(location.href || ''), hasPassword: document.querySelector('input[type=\"password\"]') !== null})",
+                "returnByValue": True,
+            },
+        )
+        val = (res or {}).get("result", {}).get("value") or {}
+        if isinstance(val, dict):
+            cur_href = str(val.get("href") or target_url)
+            has_pw = bool(val.get("hasPassword"))
+
+    from urllib.parse import urlparse
+
+    path_low = (urlparse(cur_href).path or "/").lower()
+    login_tokens = ("/login", "/signin", "/sign-in", "/sso", "/auth/login", "/oauth/authorize", "/account/login")
+    if any(path_low == tok or path_low.startswith(tok + "/") for tok in login_tokens):
+        return True, f"Redirected to login path ({path_low})", cur_href
+    if has_pw:
+        return True, "Login form (<input type='password'>) detected", cur_href
+    return False, "", cur_href
+
+
 async def run_full_site_inspection(
     *,
     cursor: BrowserCursor,
@@ -335,6 +370,12 @@ async def run_full_site_inspection(
         domain_failures = await enable_base_domains(cursor.cdp)
         await cursor.navigate(url, policy=policy, robots_disallow=robots_disallow)
         await asyncio.sleep(0.25)
+
+        is_auth_wall, auth_reason, auth_url = await detect_auth_wall(cursor.cdp, url)
+        if is_auth_wall and controller is not None:
+            controller.request_user_login(url=auth_url, reason=auth_reason)
+            if not await controller.wait_for_step_permission(cursor.cursor_name, "awaiting_user_login"):
+                raise _StopRunSignal()
 
         if await _minimized_now():
             if event_bus is not None:

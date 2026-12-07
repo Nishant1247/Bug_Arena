@@ -15,7 +15,13 @@ from typing import Any
 
 from bugarena.agents.registry import SITE_ANALYST_ROLES
 from bugarena.audit.ledger import AuditApiSync
-from bugarena.browser import AccessPolicy, BrowserCursor, SessionManager, discover_browsers
+from bugarena.browser import (
+    AccessPolicy,
+    BrowserCursor,
+    SessionManager,
+    discover_browsers,
+    live_session,
+)
 from bugarena.browser.discovery import extract_browser_overrides
 from bugarena.core.atomic_io import atomic_write_json
 from bugarena.inspect import runner
@@ -344,6 +350,12 @@ class SiteAuditCoordinator:
             with contextlib.suppress(Exception):
                 rt["dashboard"].stop()
 
+    async def end_live_session(self, run_id: str) -> dict[str, Any]:
+        """Close all persistent browser cursors for run_id, delete profiles, and stop Watch runtime."""
+        res = await live_session.end_session(run_id, session_manager=self.sessions)
+        self.close_watch_runtime(run_id)
+        return res
+
     async def start_and_run_round(
         self,
         run_id: str,
@@ -428,32 +440,38 @@ class SiteAuditCoordinator:
         record_replay = bool(watch_prefs.get("record_replay", answers.get("record_replay", True)))
 
         cursors: dict[str, BrowserCursor] = {}
-        shields: dict[str, Any] = {}
+        shields: dict[str, Any] = rt.setdefault("shields", {})
         recorders: list[ScreencastRecorder] = []
         replay_info: dict[str, Any] = {}
         succeeded = False
         try:
             for idx, bname in enumerate(requested):
-                cur = await BrowserCursor.launch(
-                    browser_name=bname,
+                cur = await live_session.get_or_launch(
+                    run_id,
+                    bname,
                     executable=by_name[bname].executable,
+                    run_dir=run_dir,
                     headless=is_headless,
                     watch_mode=eff_watch_mode,
                     window_bounds=tile_bounds[idx] if idx < len(tile_bounds) else None,
+                    session_manager=self.sessions,
                 )
                 cursors[bname] = cur
-                self.sessions.register_cursor(run_id, cur)
                 if cur.cdp is not None and not is_headless:
-                    shield = await install_page_shield(
-                        cdp=cur.cdp,
-                        cursor_name=cur.cursor_name,
-                        policy=policy,
-                        controller=rt["controller"],
-                        event_bus=rt["bus"],
-                        blocked_ports=blocked_ports,
-                        initial_url=effective_url,
-                    )
-                    shields[bname] = shield
+                    existing_shield = shields.get(bname)
+                    if existing_shield is not None and getattr(existing_shield, "cdp", None) is cur.cdp:
+                        shield = existing_shield
+                    else:
+                        shield = await install_page_shield(
+                            cdp=cur.cdp,
+                            cursor_name=cur.cursor_name,
+                            policy=policy,
+                            controller=rt["controller"],
+                            event_bus=rt["bus"],
+                            blocked_ports=blocked_ports,
+                            initial_url=effective_url,
+                        )
+                        shields[bname] = shield
                     if record_replay:
                         def _make_step_fn(cname: str) -> Any:
                             def _get_step() -> str:
@@ -698,9 +716,6 @@ class SiteAuditCoordinator:
             for rec in recorders:
                 with contextlib.suppress(Exception):
                     await rec.stop()
-            for cur in cursors.values():
-                with contextlib.suppress(Exception):
-                    await cur.close()
 
     async def inspect_panel(
         self,
@@ -750,18 +765,23 @@ class SiteAuditCoordinator:
             if watch_mode is not None
             else ("headless" if headless is True else str(answers.get("watch_mode", "visible")))
         )
-        cursor = await BrowserCursor.launch(
-            browser_name=b_low,
+        cursor = await live_session.get_or_launch(
+            run_id,
+            b_low,
             executable=by_name[b_low].executable,
+            run_dir=run_dir,
             headless=(eff_wm == "headless"),
             watch_mode=eff_wm,
+            session_manager=self.sessions,
         )
-        try:
-            assert cursor.cdp is not None
-            if eff_wm != "headless":
-                rt_panel = rt_existing or self.ensure_watch_runtime(run_id)
+        assert cursor.cdp is not None
+        if eff_wm != "headless":
+            rt_panel = rt_existing or self.ensure_watch_runtime(run_id)
+            shields = rt_panel.setdefault("shields", {})
+            existing_shield = shields.get(b_low)
+            if existing_shield is None or getattr(existing_shield, "cdp", None) is not cursor.cdp:
                 dash_port = rt_panel["dashboard"].port
-                await install_page_shield(
+                shields[b_low] = await install_page_shield(
                     cdp=cursor.cdp,
                     cursor_name=cursor.cursor_name,
                     policy=policy,
@@ -770,30 +790,28 @@ class SiteAuditCoordinator:
                     blocked_ports=(dash_port,) if dash_port else (),
                     initial_url=target_url,
                 )
-            await enable_base_domains(cursor.cdp)
-            await cursor.navigate(target_url, policy=policy, robots_disallow=robots_disallow)
-            if "element" in p_low:
-                res = await collect_elements(cursor.cdp, vault, target_url, browser)
-            elif "console" in p_low or "issue" in p_low:
-                res = collect_console_and_issues(cursor.cdp, vault, target_url, browser)
-            elif "source" in p_low:
-                res = await collect_sources(cursor.cdp, vault, target_url, browser)
-            elif "network" in p_low or "security" in p_low:
-                res = collect_network_and_security(cursor.cdp, vault, target_url, browser)
-            elif "application" in p_low:
-                res = await collect_application(cursor.cdp, vault, target_url, browser)
-            else:
-                res = await collect_performance_rendering_sensors(cursor.cdp, vault, target_url, browser)
-            transcript.log(
-                agent="inspect_panel",
-                cursor=cursor.cursor_name,
-                tool=f"panel.{panel}",
-                args={"url": target_url},
-                result_bytes=json.dumps({"evidence_id": res.get("evidence_id"), "findings": len(res.get("findings", []))}),
-            )
-            return res
-        finally:
-            await cursor.close()
+        await enable_base_domains(cursor.cdp)
+        await cursor.navigate(target_url, policy=policy, robots_disallow=robots_disallow)
+        if "element" in p_low:
+            res = await collect_elements(cursor.cdp, vault, target_url, browser)
+        elif "console" in p_low or "issue" in p_low:
+            res = collect_console_and_issues(cursor.cdp, vault, target_url, browser)
+        elif "source" in p_low:
+            res = await collect_sources(cursor.cdp, vault, target_url, browser)
+        elif "network" in p_low or "security" in p_low:
+            res = collect_network_and_security(cursor.cdp, vault, target_url, browser)
+        elif "application" in p_low:
+            res = await collect_application(cursor.cdp, vault, target_url, browser)
+        else:
+            res = await collect_performance_rendering_sensors(cursor.cdp, vault, target_url, browser)
+        transcript.log(
+            agent="inspect_panel",
+            cursor=cursor.cursor_name,
+            tool=f"panel.{panel}",
+            args={"url": target_url},
+            result_bytes=json.dumps({"evidence_id": res.get("evidence_id"), "findings": len(res.get("findings", []))}),
+        )
+        return res
 
     def status(self, run_id: str) -> dict[str, Any]:
         sess = self.sessions.get_session(run_id)

@@ -77,7 +77,9 @@ async def handle_run_stop(
     authorize_v2_tool(coordinator, run_id, "run_stop", session_token)
     rt = coordinator.ensure_watch_runtime(run_id)
     await asyncio.to_thread(rt["controller"].stop, actor="mcp_tool", reason=reason)
-    return scrub_tool_payload({"run_id": run_id, "controller": rt["controller"].snapshot()})
+    snap = rt["controller"].snapshot()
+    end_res = await coordinator.end_live_session(run_id)
+    return scrub_tool_payload({"run_id": run_id, "controller": snap, "live_session": end_res})
 
 
 async def handle_run_speed(
