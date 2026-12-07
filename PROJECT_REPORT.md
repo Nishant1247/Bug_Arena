@@ -1,8 +1,8 @@
 # BugArena MCP — Project & Audit Report
 
-- **Generated (UTC):** `2026-12-07T14:46:36+00:00`
+- **Generated (UTC):** `2026-12-07T15:01:27+00:00`
 - **Repository:** `MCP server`
-- **Branch / HEAD:** `main` @ `714353c`
+- **Branch / HEAD:** `main` @ `e2d36b0`
 - **Tracked Files:** `295` across `26` audited areas
 - **Auto-Update Trigger:** `.githooks/pre-commit` + `scripts/update_project_report.py` + `AGENTS.md`
 
@@ -17,7 +17,7 @@
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | `ruff check src tests scripts` | **PASS (0 issues)** | `All checks passed!` |
-| `pytest -q --tb=short` | **PASS (370 passed in 129.33s (0:02:09))** | `Isolated unit + regression suites` |
+| `pytest -q -m "not slow and not browser"` | **PASS (364 passed, 6 deselected in 196.33s (0:03:16))** | `Isolated unit + regression suites` |
 | `LoopOperator` Read-Only Audit | **PASS** | `26 areas, 0 open confirmed` |
 
 ## MCP Tools
@@ -98,6 +98,7 @@ Total registered tools: **38**
 No open audit findings detected in the current codebase.
 
 ## Recent Changes
+- `e2d36b0 feat: add handbook audit specialists and persistent browser sessions`
 - `714353c Update project files and documentation`
 - `c00ba47 feat(discovery): add ECC bug-detection heuristics and wire into engine`
 - `80fc5ba Register ecc-error-handling-reviewer persona in agent registry`
@@ -109,39 +110,11 @@ No open audit findings detected in the current codebase.
 - `3166dae chore(watch): harden security, truth verification, and traceability`
 - `674a093 feat(watch): wire truth/safety gating, visible audit defaults, replay & verify pack`
 - `192c11f feat(watch): add bounded screencast recorder and CSP-hardened offline replay`
-- `a298aca feat(watch): add authenticated Starlette dashboard, 12 Watch MCP tools, and narration`
 
 ## Working Tree Snapshot (`git status --short`)
 ```text
 M  PROJECT_REPORT.md
-A  docs/internal/ecc-detector-upgrade.diff
-A  docs/skills/bugarena-live-session-guard/SKILL.md
-M  src/bugarena/audit/evaluator.py
-A  src/bugarena/audit/handbook_taxonomy.py
-A  src/bugarena/audit/handbook_workflow.py
-M  src/bugarena/audit/report.py
-A  src/bugarena/audit/specialists/__init__.py
-A  src/bugarena/audit/specialists/advanced_validation.py
-A  src/bugarena/audit/specialists/api_files_logic.py
-A  src/bugarena/audit/specialists/auth_session.py
-A  src/bugarena/audit/specialists/common.py
-A  src/bugarena/audit/specialists/crypto_config_disclosure.py
-A  src/bugarena/audit/specialists/injection_xss_csrf.py
-A  src/bugarena/audit/specialists/recon_surface.py
-M  src/bugarena/browser/__init__.py
-A  src/bugarena/browser/live_session.py
-M  src/bugarena/browser/questionnaire.py
-M  src/bugarena/inspect/site_audit.py
-M  src/bugarena/inspect/site_runner.py
-M  src/bugarena/reporting/markdown_formatter.py
-M  src/bugarena/services/watch_service.py
-M  src/bugarena/watch/control.py
-M  src/bugarena/watch/dashboard/app.py
-M  tests/e2e/conftest.py
-A  tests/integration/test_dashboard_and_v2_auth.py
-A  tests/integration/test_live_session_persistence.py
-A  tests/integration/test_login_zero_retention.py
-A  tests/unit/test_handbook_capabilities_and_metrics.py
+M  README.md
 ```
 
 ## How This Report Stays Updated

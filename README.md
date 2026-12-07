@@ -88,6 +88,12 @@ Or send these calls in sequence, replacing placeholders with your repository pat
 
 These illustrate tool names and arguments. Use your client's MCP interface to send them. Read-only audit mode can execute probes and create audit state. See [execution boundaries](docs/configuration.md#execution-boundaries).
 
+### Read the handbook audit report
+
+The handbook specialist catalog covers authentication and sessions, API and file handling, injection, configuration, and information disclosure. Each catalog entry records its coverage status. [Browse the catalog](src/bugarena/audit/handbook_taxonomy.py).
+
+After an audit round, open `audit_report` to review the evidence and risk assessment for each finding. The category table summarizes the findings in the ledger. It treats dismissed findings as false positives and counts every other state as a positive, including findings still awaiting verification. Use the individual verification records when deciding what to fix. Defects the audit missed are outside the table's recall calculation.
+
 ## Compare Python fixes
 
 1. Pass a traceback and a trusted local repository to `bug_detect`. Use `bug_reproduce` to check that the reproduction fails before applying a fix.
@@ -140,6 +146,14 @@ The first call processes one route. Choose `strict`, `standard` or `minimal` at 
 ### Multi-browser inspection and Watch Mode
 
 Omit `precision_profile` on a new session to inspect the granted Chromium-based browsers. Use `inspect_panel` for targeted DevTools evidence and `project_audit_start` to link findings to local source through source maps. For a Watch Mode run, open the local dashboard with `watch_open` to review the plan, pause or step through it.
+
+**Continue a signed-in session.** Each granted browser uses a dedicated profile for the run. Later audit rounds and `inspect_panel` reuse that browser, so you can revisit an authenticated page without signing in for every inspection.
+
+1. If Watch Mode shows `awaiting_user_login`, sign in directly in the open browser window.
+2. Call `run_resume` to continue with the same browser session.
+3. Call `run_stop` when finished. Session cleanup closes the browser and removes its temporary profile.
+
+The live-session guard specifies how collectors must redact credentials, cookies and tokens before writing evidence, transcripts or reports. [Live-session guard](docs/skills/bugarena-live-session-guard/SKILL.md).
 
 Keep generated bundles in an ignored directory such as `bugarena_reports/`. See the [tool reference](docs/tools.md) and [threat model](docs/THREAT_MODEL.md) for permissions and limits.
 
