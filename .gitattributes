@@ -1,0 +1,9 @@
+# Count BugArena's first-party source in GitHub's Languages breakdown.
+/packages/mcp-ts/src/**/*.ts linguist-language=TypeScript linguist-detectable=true
+/packages/mcp-ts/tests/**/*.ts linguist-language=TypeScript linguist-detectable=true
+/engines/go-runner/**/*.go linguist-language=Go linguist-detectable=true
+/engines/rust-sec/src/**/*.rs linguist-language=Rust linguist-detectable=true
+/src/bugarena/**/*.py linguist-language=Python linguist-detectable=true
+
+# Keep checked-in npm dependencies out of the Language stats.
+/packages/mcp-ts/node_modules/** linguist-vendored=true
