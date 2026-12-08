@@ -365,6 +365,7 @@ async def run_full_site_inspection(
                 "coverage": matrix.summary(),
             }
 
+        policy.assert_action_allowed("robots_check", target_url=url)
         meta_res = await collect_robots_and_sitemap(url, vault)
         robots_disallow: tuple[str, ...] = tuple(meta_res.get("robots_disallow", ()))
         domain_failures = await enable_base_domains(cursor.cdp)

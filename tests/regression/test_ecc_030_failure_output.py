@@ -1,6 +1,6 @@
 """Regression test for ECC-030 (BA-018): bug_reproduce combines stdout + stderr in failure_output."""
 
-from bugarena.server import bug_reproduce
+from bugarena.rpc_worker import bug_reproduce
 
 
 def test_ecc_030_bug_reproduce_includes_pytest_stdout(tmp_path):

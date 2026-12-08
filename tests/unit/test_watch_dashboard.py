@@ -168,7 +168,7 @@ async def test_dashboard_security_host_origin_csrf_auth_csp_and_xss(tmp_path: Pa
 
 @pytest.mark.asyncio
 async def test_live_dashboard_uvicorn_sse_all_12_mcp_tools_and_narration(tmp_path: Path):
-    from bugarena import server as srv
+    from bugarena import rpc_worker as srv
 
     conf = await srv.session_confirm({
         "site_url": "https://example.com",

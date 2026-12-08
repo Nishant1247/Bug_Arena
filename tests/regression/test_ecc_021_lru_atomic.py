@@ -1,6 +1,6 @@
 """Regression test for ECC-021: true LRU registry eviction and atomic tournament lookup/store."""
 
-import bugarena.server as srv
+import bugarena.rpc_worker as srv
 from bugarena.models.tournament import TournamentRecord
 
 

@@ -79,3 +79,16 @@ Area coverage means the engine tracked examination of repository areas. It is **
 1. **Pre-Start Gate:** `session_prepare` -> questionnaire -> `session_confirm` issues a scoped token and forces passive mode whenever authorization is `neither`.
 2. **Isolated Cursors:** Each browser runs in a dedicated temp profile on loopback `127.0.0.1` via CDP only (zero OS mouse/keyboard input).
 3. **Truth Gate:** Raw outputs enter `EvidenceVault` -> citations verified against stored artifacts -> independent `verifier` replay + `honesty-auditor` pass -> only `CONFIRMED` findings with intact hashes reach `REPORT.md` / `REPORT.pdf`.
+
+## Polyglot Engine Architecture
+
+BugArena separates protocol orchestration, bug-detection intelligence, concurrent execution, and security scanning across four focused runtimes communicating over persistent NDJSON JSON-RPC 2.0 stdio streams:
+
+| Runtime | Location | Role |
+| --- | --- | --- |
+| **TypeScript** | `packages/mcp-ts/` | Central MCP gateway (`@modelcontextprotocol/sdk`), Zod schemas for all 38 tools, worker supervision, and engine routing |
+| **Python** | `src/bugarena/rpc_worker.py` | Bug detection intelligence (`discovery`, `synthesizer`, `agents`, `audit`, `inspect`, `linking`, `tournament`, `truth`, `reporting`, `watch`) |
+| **Go** | `engines/go-runner/` | High-concurrency testing engine (bounded goroutine test runner and rate-limited HTTP route prober) |
+| **Rust** | `engines/rust-sec/` | Performance-critical security engine (secret/PII scanner, canonical path confinement, SHA-256 vault chain verifier) |
+
+When compiled `go-runner` or `rust-sec` binaries are not present, the TypeScript `EngineRouter` automatically falls back to the Python intelligence worker so all 38 MCP tools remain operational.

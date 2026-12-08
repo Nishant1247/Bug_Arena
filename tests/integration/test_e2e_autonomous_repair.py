@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from bugarena.server import bugarena_autonomous_repair
+from bugarena.rpc_worker import bugarena_autonomous_repair
 
 BUGGY_CALC_CODE = """
 class Calculator:

@@ -4,8 +4,8 @@ import asyncio
 import tomllib
 from pathlib import Path
 
+from bugarena import rpc_worker as mcp
 from bugarena.audit.coverage import CoverageMatrix, ModuleCoverage, classify_area
-from bugarena.server import mcp
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

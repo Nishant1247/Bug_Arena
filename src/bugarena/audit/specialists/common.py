@@ -29,10 +29,15 @@ class SpecialistContext:
     har_entries: tuple[dict[str, Any], ...] = ()
     scripts: tuple[tuple[str, str], ...] = ()  # (script_url, script_text)
     dom_summary: dict[str, Any] = field(default_factory=dict)
+    robots_disallow: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
 
     def assert_scope(self, action: str = "read_network", url: str | None = None) -> None:
-        self.policy.assert_action_allowed(action, target_url=url or self.target_url)
+        self.policy.assert_action_allowed(
+            action,
+            target_url=url or self.target_url,
+            robots_disallow=self.robots_disallow,
+        )
 
     def safe_headers(self) -> dict[str, str]:
         return _scrub_headers(dict(self.doc_headers))

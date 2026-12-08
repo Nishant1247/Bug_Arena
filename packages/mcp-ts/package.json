@@ -1,0 +1,23 @@
+{
+  "name": "@bugarena/mcp-ts",
+  "version": "0.1.0",
+  "description": "TypeScript central MCP gateway and engine router for BugArena",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "bin": {
+    "bugarena-mcp": "dist/src/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/tests/*.test.js",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

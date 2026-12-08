@@ -59,6 +59,8 @@ For clients accepting `mcpServers`, replace the executable path below with your 
 
 On macOS/Linux use `<absolute-repo-path>/.venv/bin/python`. Reload the client's MCP connection and inspect its tool list for the tools below.
 
+For the **TypeScript central MCP gateway** (`packages/mcp-ts/`), build it with `npm install && npm run build` inside `packages/mcp-ts/` and point your MCP client to `node <absolute-repo-path>/packages/mcp-ts/dist/index.js`. It supervises `python -m bugarena.rpc_worker` and automatically routes to compiled `go-runner` / `rust-sec` engines when available.
+
 </details>
 
 <details>

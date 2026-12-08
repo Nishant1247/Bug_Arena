@@ -1,6 +1,6 @@
 """Regression test for ECC-031 (BA-017): repo-scoped _REPRO_REGISTRY lookup."""
 
-from bugarena.server import bug_reproduce, generate_bug_report
+from bugarena.rpc_worker import bug_reproduce, generate_bug_report
 
 
 def test_ecc_031_repro_registry_scoped_by_resolved_repo(tmp_path):

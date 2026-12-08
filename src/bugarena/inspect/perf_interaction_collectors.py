@@ -347,8 +347,9 @@ async def collect_interaction_and_memory(
     # Safe rate-limited link check honoring origin + robots_disallow
     min_gap = 1.0 / max(policy.max_rps, 0.1)
     httpx_mod = _httpx_module()
+    link_limit = max(20, policy.max_pages) if policy.deep_scan else 20
     async with httpx_mod.AsyncClient(timeout=5.0, trust_env=False) as client:
-        for idx, href in enumerate(links[:20]):
+        for idx, href in enumerate(links[:link_limit]):
             abs_u = urljoin(url, href)
             with contextlib.suppress(AuthorizationError, ValueError):
                 policy.assert_action_allowed("navigate", target_url=abs_u, robots_disallow=robots_disallow)

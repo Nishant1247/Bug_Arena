@@ -21,7 +21,7 @@ from bugarena.audit import (
     split_bundled_finding,
     verify_finding,
 )
-from bugarena.server import (
+from bugarena.rpc_worker import (
     audit_report,
     audit_round,
     audit_start,

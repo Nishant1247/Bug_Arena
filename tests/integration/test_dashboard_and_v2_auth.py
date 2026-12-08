@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from bugarena import server as srv
+from bugarena import rpc_worker as srv
 from bugarena.browser.cursor import AccessPolicy
 from bugarena.watch.control import RunController
 from bugarena.watch.dashboard import app as dash_app_mod

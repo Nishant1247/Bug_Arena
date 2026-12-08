@@ -5,7 +5,7 @@ import inspect
 import pytest
 
 from bugarena.evaluation.test_runner import PatchEvaluator
-from bugarena.server import bug_reproduce, generate_bug_report
+from bugarena.rpc_worker import bug_reproduce, generate_bug_report
 
 
 def test_ecc_037_evaluator_parallel_and_tool_payload_limits(tmp_path):

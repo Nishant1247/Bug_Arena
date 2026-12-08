@@ -248,7 +248,7 @@ SUBPACKAGES_WITH_ALL: tuple[tuple[str, tuple[str, ...]], ...] = (
 def test_root_package_version_and_server_exports() -> None:
     import bugarena
     from bugarena.config import load_env_file
-    from bugarena.server import main, mcp
+    from bugarena.rpc_worker import main, mcp
 
     assert bugarena.__version__ == "0.1.0"
     assert callable(load_env_file)
@@ -290,13 +290,13 @@ def test_external_benchmark_suite_import_contracts() -> None:
 
 def test_repo_scripts_import_contracts() -> None:
     """Verify exact imports used by scripts/check_api_keys.py and scripts/update_project_report.py."""
+    from bugarena import rpc_worker as mcp
     from bugarena.audit.ledger import FindingLedger, FindingState
     from bugarena.audit.loop import LoopOperator
     from bugarena.audit.tools import tool_git_ls
     from bugarena.config import load_env_file
     from bugarena.reporting.markdown_formatter import save_markdown_report
     from bugarena.sandbox.security import scrub_sensitive_data
-    from bugarena.server import mcp
 
     assert all([
         FindingLedger,

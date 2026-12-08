@@ -40,7 +40,7 @@ from bugarena.inspect.precision import PrecisionRun
 from bugarena.inspect.runner import collect_cross_browser_diff, run_full_site_inspection
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault, TranscriptLogger
 from bugarena.truth.claims import ClaimStatus
-from bugarena.watch.control import InteractionMode, PaceMode, RunController
+from bugarena.watch.control import ControlState, InteractionMode, PaceMode, RunController
 from bugarena.watch.dashboard import WatchDashboardServer
 from bugarena.watch.events import RunEventBus
 from bugarena.watch.plan import RunPlanManager
@@ -172,7 +172,13 @@ class SiteAuditCoordinator:
         except (TypeError, ValueError):
             speed = 1.0
         speed = max(1.0, min(10.0, speed))
-        controller = RunController(event_bus=bus, speed_factor=speed, interaction_mode=mode, pace=pace)
+        controller = RunController(
+            event_bus=bus,
+            speed_factor=speed,
+            interaction_mode=mode,
+            pace=pace,
+            user_only_stop=policy.user_only_stop,
+        )
 
         eff_panels = panels if panels is not None else answers.get("inspect_panels", "all")
         granted = [b.lower() for b in sess.get("browsers", [])]
@@ -392,6 +398,8 @@ class SiteAuditCoordinator:
         is_headless = eff_watch_mode == "headless"
 
         rt = self.ensure_watch_runtime(run_id, panels=panels)
+        if rt["controller"].state == ControlState.STOPPED:
+            raise PermissionError("Run was stopped by the user via the Watch Mode dashboard.")
         rt["loop"] = asyncio.get_running_loop()
         if int(sess.get("round_count", 0)) >= 1:
             rt["plan"].reset_for_new_round()
@@ -747,6 +755,8 @@ class SiteAuditCoordinator:
             )
         run_dir = Path(sess["run_dir"])
         rt_existing = self._watch.get(run_id)
+        if rt_existing is not None and rt_existing["controller"].state == ControlState.STOPPED:
+            raise PermissionError("Run was stopped by the user via the Watch Mode dashboard.")
         vault = rt_existing["vault"] if rt_existing else EvidenceVault(run_dir)
         transcript = rt_existing["transcript"] if rt_existing else TranscriptLogger(run_dir)
         answers = sess.get("answers", {})
@@ -755,11 +765,22 @@ class SiteAuditCoordinator:
         if b_low not in by_name or not by_name[b_low].found:
             raise FileNotFoundError(f"Browser '{browser}' not found on host.")
 
+        blocked_ports = (
+            (rt_existing["dashboard"].port,)
+            if (rt_existing and rt_existing.get("dashboard") and rt_existing["dashboard"].port)
+            else ()
+        )
         target_url = str((args or {}).get("url") or policy.site_url)
-        policy.assert_action_allowed("navigate", target_url=target_url)
+        policy.assert_action_allowed("navigate", target_url=target_url, blocked_ports=blocked_ports)
+        policy.assert_action_allowed("robots_check", target_url=target_url, blocked_ports=blocked_ports)
         meta_res = await collect_robots_and_sitemap(target_url, vault)
         robots_disallow: tuple[str, ...] = tuple(meta_res.get("robots_disallow", ()))
-        policy.assert_action_allowed("navigate", target_url=target_url, robots_disallow=robots_disallow)
+        policy.assert_action_allowed(
+            "navigate",
+            target_url=target_url,
+            robots_disallow=robots_disallow,
+            blocked_ports=blocked_ports,
+        )
         eff_wm = (
             watch_mode
             if watch_mode is not None
@@ -791,7 +812,7 @@ class SiteAuditCoordinator:
                     initial_url=target_url,
                 )
         await enable_base_domains(cursor.cdp)
-        await cursor.navigate(target_url, policy=policy, robots_disallow=robots_disallow)
+        await cursor.navigate(target_url, policy=policy, robots_disallow=robots_disallow, blocked_ports=blocked_ports)
         if "element" in p_low:
             res = await collect_elements(cursor.cdp, vault, target_url, browser)
         elif "console" in p_low or "issue" in p_low:

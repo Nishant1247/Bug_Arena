@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import bugarena.server as srv
+import bugarena.rpc_worker as srv
 
 
 @pytest.mark.slow

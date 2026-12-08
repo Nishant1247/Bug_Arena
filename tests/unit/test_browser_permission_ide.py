@@ -9,7 +9,7 @@ import pytest
 
 from bugarena.browser import AuthorizationError, SessionManager
 from bugarena.inspect.site_audit import SiteAuditCoordinator
-from bugarena.server import inspect_panel, session_confirm, site_audit_round, site_audit_start
+from bugarena.rpc_worker import inspect_panel, session_confirm, site_audit_round, site_audit_start
 
 
 def test_questionnaire_has_no_predefined_default_browser(tmp_path: Path):

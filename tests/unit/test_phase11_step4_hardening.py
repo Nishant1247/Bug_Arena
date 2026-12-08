@@ -13,7 +13,7 @@ from bugarena.browser.questionnaire import SessionManager
 from bugarena.inspect.collectors import _same_origin, collect_network_and_security
 from bugarena.inspect.site_audit import SiteAuditCoordinator
 from bugarena.reporting.v2_report import build_v2_report_bundle
-from bugarena.server import _scrub_payload, agent_scoreboard, session_confirm
+from bugarena.rpc_worker import _scrub_payload, agent_scoreboard, session_confirm
 from bugarena.skills_merge.pipeline import _static_security_scan
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault
 from bugarena.truth.vault import scrub_evidence_text

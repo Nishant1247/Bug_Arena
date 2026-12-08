@@ -3,8 +3,8 @@
 import pytest
 
 from bugarena.models.bug import SuspectLocation
+from bugarena.rpc_worker import agent_fix_tournament, bug_reproduce, evaluate_patches
 from bugarena.sandbox.security import SecurityViolationError
-from bugarena.server import agent_fix_tournament, bug_reproduce, evaluate_patches
 from bugarena.synthesizer.test_generator import generate_reproduction_test_code
 
 

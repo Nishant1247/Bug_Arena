@@ -46,11 +46,19 @@ def resolve_bugarena_cli() -> list[str] | None:
     return None
 
 
+def resolve_ts_mcp_gateway() -> list[str] | None:
+    """Resolve the built TypeScript central MCP gateway (`packages/mcp-ts/dist/index.js`)."""
+    node_bin = shutil.which("node")
+    dist_entry = REPO_ROOT / "packages" / "mcp-ts" / "dist" / "index.js"
+    if node_bin and dist_entry.is_file():
+        return [node_bin, str(dist_entry)]
+    return None
+
+
 def cli_launch_variants() -> list[tuple[str, list[str] | None]]:
-    """Return both `python -m bugarena.server` and `bugarena` CLI launch variants."""
+    """Return the TypeScript MCP gateway launch variant."""
     return [
-        ("python_m_bugarena_server", [sys.executable, "-m", "bugarena.server"]),
-        ("bugarena_cli_script", resolve_bugarena_cli()),
+        ("node_mcp_ts_gateway", resolve_ts_mcp_gateway()),
     ]
 
 
@@ -392,7 +400,7 @@ class StdioMCPClient:
 @pytest.fixture(autouse=True)
 def isolate_e2e_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Enforce CWD, env, and singleton isolation for every E2E test with zero repo leakage."""
-    from bugarena import server as srv
+    from bugarena import rpc_worker as srv
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BUGARENA_NO_BROWSER_OPEN", "1")

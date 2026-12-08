@@ -18,7 +18,7 @@ from conftest import (
     serve_fixture_site,
 )
 
-from bugarena import server as srv
+from bugarena import rpc_worker as srv
 from bugarena.audit.fix_loop import run_fix_loop_session
 from bugarena.evaluation.test_runner import ExecutionOutcome
 from bugarena.sandbox.security import SecurityViolationError

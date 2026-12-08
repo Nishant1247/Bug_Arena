@@ -37,6 +37,7 @@ class RunController:
         speed_factor: float = 1.0,
         interaction_mode: InteractionMode | str = InteractionMode.VIEW_ONLY,
         pace: PaceMode | str = PaceMode.AUTOPILOT,
+        user_only_stop: bool = False,
     ):
         if not (1.0 <= float(speed_factor) <= 10.0):
             raise ValueError("speed_factor must be between 1.0 and 10.0")
@@ -46,6 +47,7 @@ class RunController:
         self._speed_factor = float(speed_factor)
         self._interaction_mode = InteractionMode(interaction_mode)
         self._pace = PaceMode(pace)
+        self._user_only_stop = bool(user_only_stop)
         self._step_permits = 0
         self._user_assisted = self._interaction_mode == InteractionMode.CO_PILOT
         self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
@@ -80,6 +82,11 @@ class RunController:
     def user_assisted(self) -> bool:
         with self._lock:
             return self._user_assisted
+
+    @property
+    def user_only_stop(self) -> bool:
+        with self._lock:
+            return self._user_only_stop
 
     def add_mode_callback(self, cb: Any) -> None:
         with self._lock:
@@ -163,6 +170,10 @@ class RunController:
 
     def stop(self, *, actor: str = "user", reason: str = "") -> ControlState:
         with self._lock:
+            if self._user_only_stop and actor != "user":
+                raise PermissionError(
+                    "Stop control is restricted to the user via the Watch Mode dashboard (user_only_stop=True)."
+                )
             self._awaiting_login = False
             self._login_url = ""
             self._login_reason = ""
@@ -237,6 +248,7 @@ class RunController:
                 "interaction_mode": self._interaction_mode.value,
                 "pace": self._pace.value,
                 "user_assisted": self._user_assisted,
+                "user_only_stop": self._user_only_stop,
                 "pending_permits": self._step_permits,
                 "last_step_cursor": self._last_step_cursor,
                 "last_step_id": self._last_step_id,

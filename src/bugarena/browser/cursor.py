@@ -86,6 +86,8 @@ class AccessPolicy(BaseModel):
     respect_robots_txt: bool = True
     allow_subdomains: bool = False
     max_pages: int = Field(default=10, ge=1, le=200)
+    deep_scan: bool = False
+    user_only_stop: bool = False
 
     @classmethod
     def from_answers(cls, answers: dict[str, Any]) -> AccessPolicy:
@@ -107,9 +109,26 @@ class AccessPolicy(BaseModel):
         if effective_access == "passive":
             max_rps = min(max_rps, 2.0)
         scope_cfg = answers.get("scope") if isinstance(answers.get("scope"), dict) else {}
-        respect_robots = True if effective_access == "passive" else _parse_bool(answers.get("respect_robots_txt"), True)
-        allow_subdomains = _parse_bool(scope_cfg.get("allow_subdomains", answers.get("allow_subdomains")), False)
-        max_pages = min(max(1, int(scope_cfg.get("max_pages", answers.get("max_pages", 10)))), 200)
+        raw_robots = scope_cfg.get("respect_robots_txt")
+        if raw_robots is None:
+            raw_robots = answers.get("respect_robots_txt")
+        respect_robots = True if effective_access == "passive" else _parse_bool(raw_robots, True)
+        raw_sub = scope_cfg.get("allow_subdomains")
+        if raw_sub is None:
+            raw_sub = answers.get("allow_subdomains")
+        allow_subdomains = _parse_bool(raw_sub, False)
+        raw_max_pages = scope_cfg.get("max_pages")
+        if raw_max_pages is None:
+            raw_max_pages = answers.get("max_pages")
+        max_pages = min(max(1, int(raw_max_pages if raw_max_pages is not None else 10)), 200)
+        if "deep_scan" in scope_cfg and scope_cfg["deep_scan"] is not None:
+            deep_scan_req = _parse_bool(scope_cfg["deep_scan"], False)
+        elif "deep_scan" in answers and answers["deep_scan"] is not None:
+            deep_scan_req = _parse_bool(answers["deep_scan"], False)
+        else:
+            deep_scan_req = str(scope_cfg.get("mode", "")).strip().lower() == "deep_scan"
+        deep_scan = bool(effective_access == "full_access" and deep_scan_req)
+        user_only_stop = _parse_bool(answers.get("user_only_stop"), False)
         return cls(
             site_url=site_url,
             allowed_origin=f"{parsed.scheme}://{parsed.netloc}",
@@ -119,6 +138,8 @@ class AccessPolicy(BaseModel):
             respect_robots_txt=respect_robots,
             allow_subdomains=allow_subdomains,
             max_pages=max_pages,
+            deep_scan=deep_scan,
+            user_only_stop=user_only_stop,
         )
 
     @staticmethod

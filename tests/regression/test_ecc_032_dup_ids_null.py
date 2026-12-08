@@ -1,6 +1,6 @@
 """Regression test for ECC-032: reject duplicate candidate_id, null explanation, non-str diff."""
 
-from bugarena.server import agent_fix_tournament
+from bugarena.rpc_worker import agent_fix_tournament
 
 
 def test_ecc_032_duplicate_ids_null_explanation_and_structured_errors(tmp_path):

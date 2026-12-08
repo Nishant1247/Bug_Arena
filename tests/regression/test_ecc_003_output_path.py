@@ -3,8 +3,8 @@
 import pytest
 
 from bugarena.reporting.markdown_formatter import save_markdown_report
+from bugarena.rpc_worker import agent_fix_tournament, generate_bug_report, generate_fix_report
 from bugarena.sandbox.security import SecurityViolationError
-from bugarena.server import agent_fix_tournament, generate_bug_report, generate_fix_report
 
 
 def test_ecc_003_save_markdown_report_rejects_escape(tmp_path):

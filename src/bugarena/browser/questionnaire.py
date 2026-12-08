@@ -30,7 +30,7 @@ QUESTIONNAIRE_ITEMS: tuple[dict[str, Any], ...] = (
     {"id": "access_level", "question": "Access level: full_access (requires own/written_permission) or passive", "required": False, "default": "full_access"},
     {"id": "profile_mode", "question": "Profile mode: fresh_isolated (default) or dedicated_existing (warning: never daily profile)", "required": False, "default": "fresh_isolated"},
     {"id": "authenticated_areas", "question": "Does the site have authenticated areas you will log into manually in a headed window? (yes/no)", "required": False, "default": False},
-    {"id": "scope", "question": "Scope: single_page / crawl / url_list, max_pages, allow_subdomains (yes/no)", "required": False, "default": {"mode": "single_page", "max_pages": 10, "allow_subdomains": False}},
+    {"id": "scope", "question": "Scope: single_page / crawl / url_list / deep_scan, max_pages, allow_subdomains (yes/no)", "required": False, "default": {"mode": "single_page", "max_pages": 10, "allow_subdomains": False}},
     {"id": "inspect_panels", "question": "DevTools panels to inspect: all (default) or subset list", "required": False, "default": "all"},
     {"id": "project_path", "question": "Optional local project path to audit and source-map link to site findings", "required": False, "default": ""},
     {"id": "analysis_models", "question": "Analysis models: gemini, grok, or both (default)", "required": False, "default": ["gemini", "grok"]},
@@ -186,8 +186,8 @@ class SessionManager:
             f"- **Target URL:** `{policy.site_url}`",
             f"- **Authorized Origin:** `{policy.allowed_origin}`",
             f"- **Authorization:** `{policy.authorization}`",
-            f"- **Effective Access Level:** `{policy.access_level}`",
-            f"- **Rate Limit:** `<= {policy.max_rps} req/s` | **robots.txt honored:** `{policy.respect_robots_txt}`",
+            f"- **Effective Access Level:** `{policy.access_level}` | **Deep Scan:** `{policy.deep_scan}` | **User-Only Stop:** `{policy.user_only_stop}`",
+            f"- **Rate Limit:** `<= {policy.max_rps} req/s` | **robots.txt honored:** `{policy.respect_robots_txt}` | **allow_subdomains:** `{policy.allow_subdomains}` | **max_pages:** `{policy.max_pages}`",
             f"- **Requested Browsers:** `{', '.join(requested_browsers) if requested_browsers else 'None granted'}`",
             f"- **Profile Mode:** `{profile_mode}`",
         ]
@@ -227,6 +227,8 @@ class SessionManager:
             "session_token": token,
             "access_level": policy.access_level,
             "authorization": policy.authorization,
+            "deep_scan": policy.deep_scan,
+            "user_only_stop": policy.user_only_stop,
             "browsers": requested_browsers,
             "browser_permission_granted": bool(requested_browsers),
             "max_rps": policy.max_rps,
@@ -244,6 +246,8 @@ class SessionManager:
         scope_paths: list[str] | tuple[str, ...] | None = None,
         allow_subdomains: bool | None = None,
         max_pages: int | None = None,
+        deep_scan: bool | None = None,
+        respect_robots_txt: bool | None = None,
         allow_mutation: bool | None = None,
         max_rps: float | None = None,
         reason: str = "",
@@ -256,12 +260,20 @@ class SessionManager:
                 cleaned = [str(p).strip() for p in scope_paths if str(p).strip()]
                 sess["scope_paths"] = cleaned
                 answers["scope_paths"] = cleaned
-            if allow_subdomains is not None or max_pages is not None:
+            if allow_subdomains is not None or max_pages is not None or deep_scan is not None or respect_robots_txt is not None:
                 scope = dict(answers.get("scope") or {}) if isinstance(answers.get("scope"), dict) else {}
                 if allow_subdomains is not None:
                     scope["allow_subdomains"] = bool(allow_subdomains)
                 if max_pages is not None:
                     scope["max_pages"] = int(max_pages)
+                if deep_scan is not None:
+                    scope["deep_scan"] = bool(deep_scan)
+                    answers["deep_scan"] = bool(deep_scan)
+                    if not deep_scan and str(scope.get("mode", "")).strip().lower() == "deep_scan":
+                        scope["mode"] = "crawl"
+                if respect_robots_txt is not None:
+                    scope["respect_robots_txt"] = bool(respect_robots_txt)
+                    answers["respect_robots_txt"] = bool(respect_robots_txt)
                 answers["scope"] = scope
             if allow_mutation is not None:
                 answers["access_level"] = "full_access" if allow_mutation else "passive"
@@ -278,7 +290,7 @@ class SessionManager:
                         f"\n## Amendment ({datetime.now(UTC).isoformat(timespec='seconds')})\n"
                         f"- **Reason:** {reason or 'Explicit user confirmation'}\n"
                         f"- **Scope Paths:** `{sess.get('scope_paths', ['/'])}`\n"
-                        f"- **Effective Access Level:** `{new_policy.access_level}` | **allow_subdomains:** `{new_policy.allow_subdomains}`\n"
+                        f"- **Effective Access Level:** `{new_policy.access_level}` | **Deep Scan:** `{new_policy.deep_scan}` | **robots.txt honored:** `{new_policy.respect_robots_txt}` | **allow_subdomains:** `{new_policy.allow_subdomains}`\n"
                     )
             return {
                 "status": "AMENDED",
@@ -287,6 +299,9 @@ class SessionManager:
                 "access_level": new_policy.access_level,
                 "allow_subdomains": new_policy.allow_subdomains,
                 "max_pages": new_policy.max_pages,
+                "deep_scan": new_policy.deep_scan,
+                "respect_robots_txt": new_policy.respect_robots_txt,
+                "user_only_stop": new_policy.user_only_stop,
                 "max_rps": new_policy.max_rps,
             }
 

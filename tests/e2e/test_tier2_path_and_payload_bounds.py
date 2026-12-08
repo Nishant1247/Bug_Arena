@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from conftest import StdioMCPClient, cli_launch_variants, make_audit_repo, make_calc_repo
 
-from bugarena import server as srv
+from bugarena import rpc_worker as srv
 from bugarena.browser.questionnaire import SessionManager
 from bugarena.evaluation.test_runner import ExecutionOutcome
 from bugarena.models.agent import PersonaType

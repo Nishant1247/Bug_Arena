@@ -74,7 +74,11 @@ async def handle_run_stop(
     reason: str = "",
     session_token: str = "",
 ) -> dict[str, Any]:
-    authorize_v2_tool(coordinator, run_id, "run_stop", session_token)
+    sess = authorize_v2_tool(coordinator, run_id, "run_stop", session_token)
+    if sess["policy"].user_only_stop:
+        raise PermissionError(
+            "run_stop is disabled because user_only_stop=True; only the user can stop the run via the Watch Mode dashboard."
+        )
     rt = coordinator.ensure_watch_runtime(run_id)
     await asyncio.to_thread(rt["controller"].stop, actor="mcp_tool", reason=reason)
     snap = rt["controller"].snapshot()

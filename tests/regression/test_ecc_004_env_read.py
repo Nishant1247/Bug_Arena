@@ -1,7 +1,7 @@
 """Regression test for ECC-004: exclude .env/non-source files and scrub secrets in discovery/reports."""
 
 from bugarena.discovery.engine import BugDiscoveryEngine
-from bugarena.server import bug_detect, generate_bug_report
+from bugarena.rpc_worker import bug_detect, generate_bug_report
 
 
 def test_ecc_004_discovery_ignores_env_and_non_source_files(tmp_path):

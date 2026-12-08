@@ -30,7 +30,7 @@ dev = [
 where = ["src"]
 
 [project.scripts]
-bugarena = "bugarena.server:main"
+bugarena = "bugarena.rpc_worker:run_cli"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

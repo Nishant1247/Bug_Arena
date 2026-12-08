@@ -1,25 +1,14 @@
 """Regression test for ECC-040: README.md and SKILL.md stay synced with MCP tools and scoring."""
 
-import ast
 from pathlib import Path
+
+from bugarena.rpc_worker import TOOL_NAMES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _server_tool_names() -> list[str]:
-    tree = ast.parse((REPO_ROOT / "src" / "bugarena" / "server.py").read_text(encoding="utf-8"))
-    tools: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for dec in node.decorator_list:
-                is_tool = (
-                    isinstance(dec, ast.Call)
-                    and isinstance(dec.func, ast.Attribute)
-                    and dec.func.attr == "tool"
-                ) or (isinstance(dec, ast.Attribute) and dec.attr == "tool")
-                if is_tool:
-                    tools.append(node.name)
-    return tools
+    return list(TOOL_NAMES)
 
 
 def test_ecc_040_all_server_tools_documented_and_no_local_paths():

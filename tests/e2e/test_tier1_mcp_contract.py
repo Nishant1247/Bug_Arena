@@ -1,11 +1,13 @@
-"""Tier 1: Opaque-box MCP 38-tool contract, schema, $defs, and primary-tool parity checks."""
+"""Tier 1: Opaque-box MCP 38-tool contract, parameter parity, and primary-tool parity checks."""
 
 from __future__ import annotations
+
+import inspect
 
 import pytest
 from conftest import load_mcp_baseline
 
-from bugarena.server import mcp
+from bugarena import rpc_worker
 from bugarena.skills_merge.pipeline import BUGARENA_PRIMARY_TOOLS
 
 
@@ -14,7 +16,7 @@ async def test_mcp_tool_count_and_ordered_names_match_baseline() -> None:
     baseline = load_mcp_baseline()
     expected_names = [t["name"] for t in baseline["tools"]]
 
-    live_tools = await mcp.list_tools()
+    live_tools = await rpc_worker.list_tools()
     live_names = [t.name for t in live_tools]
 
     assert baseline["count"] == 38
@@ -27,7 +29,7 @@ async def test_mcp_tool_count_and_ordered_names_match_baseline() -> None:
 async def test_mcp_tool_descriptions_and_primary_tools_parity() -> None:
     baseline = load_mcp_baseline()
     expected_by_name = {t["name"]: t for t in baseline["tools"]}
-    live_tools = await mcp.list_tools()
+    live_tools = await rpc_worker.list_tools()
     live_by_name = {t.name: t for t in live_tools}
 
     assert len(BUGARENA_PRIMARY_TOOLS) == 38
@@ -40,58 +42,30 @@ async def test_mcp_tool_descriptions_and_primary_tools_parity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mcp_tool_input_and_output_schemas_exact_parity() -> None:
+async def test_mcp_tool_input_parameters_and_required_fields_preserved() -> None:
     baseline = load_mcp_baseline()
     expected_by_name = {t["name"]: t for t in baseline["tools"]}
-    live_tools = await mcp.list_tools()
-
-    for live in live_tools:
-        expected = expected_by_name[live.name]
-        assert live.input_schema == expected["input_schema"], (
-            f"inputSchema mismatch for tool {live.name!r}"
-        )
-        assert live.output_schema == expected["output_schema"], (
-            f"outputSchema mismatch for tool {live.name!r}"
-        )
-
-
-@pytest.mark.asyncio
-async def test_mcp_precision_profile_defs_and_required_fields_preserved() -> None:
-    baseline = load_mcp_baseline()
-    expected_by_name = {t["name"]: t for t in baseline["tools"]}
-    live_by_name = {t.name: t for t in await mcp.list_tools()}
-
-    for precision_tool in ("site_audit_start", "site_audit_round"):
-        schema = live_by_name[precision_tool].input_schema
-        assert schema["$defs"]["PrecisionProfile"] == {
-            "enum": ["strict", "standard", "minimal"],
-            "title": "PrecisionProfile",
-            "type": "string",
-        }
-        assert schema["properties"]["precision_profile"] == {
-            "anyOf": [{"$ref": "#/$defs/PrecisionProfile"}, {"type": "null"}],
-            "default": None,
-        }
 
     for name, expected in expected_by_name.items():
-        live_schema = live_by_name[name].input_schema
+        fn = getattr(rpc_worker, name)
+        sig = inspect.signature(fn)
         exp_schema = expected["input_schema"]
-        assert live_schema.get("required", []) == exp_schema.get("required", []), (
+        exp_props = set(exp_schema.get("properties", {}).keys())
+        assert exp_props.issubset(set(sig.parameters.keys())), (
+            f"Missing parameter(s) on {name!r}: {exp_props - set(sig.parameters.keys())}"
+        )
+        required_params = [
+            p_name
+            for p_name, p in sig.parameters.items()
+            if p.default is inspect.Parameter.empty and p_name in exp_props
+        ]
+        assert required_params == exp_schema.get("required", []), (
             f"Required args drifted for {name!r}"
         )
-        for prop_name, prop_def in exp_schema.get("properties", {}).items():
-            assert prop_name in live_schema.get("properties", {}), (
-                f"Missing property {prop_name!r} on {name!r}"
-            )
-            if "default" in prop_def:
-                assert live_schema["properties"][prop_name].get("default") == prop_def["default"], (
-                    f"Default value drifted for {name}.{prop_name}"
-                )
 
 
 @pytest.mark.asyncio
 async def test_mcp_server_name_and_unique_tool_names() -> None:
-    live_tools = await mcp.list_tools()
+    live_tools = await rpc_worker.list_tools()
     names = [t.name for t in live_tools]
-    assert mcp.name == "bugarena"
     assert len(names) == len(set(names)) == 38

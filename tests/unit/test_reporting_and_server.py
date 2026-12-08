@@ -8,7 +8,7 @@ from bugarena.reporting.markdown_formatter import (
     format_markdown_report,
     save_markdown_report,
 )
-from bugarena.server import generate_bug_report, mcp
+from bugarena.rpc_worker import generate_bug_report, mcp
 
 
 def test_markdown_formatter_generates_report():

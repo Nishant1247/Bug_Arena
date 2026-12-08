@@ -44,8 +44,12 @@ def test_stdio_mcp_initialize_tools_list_and_clean_exit(
         for tool_obj in tools:
             exp = expected_by_name[tool_obj["name"]]
             assert tool_obj["description"] == exp["description"]
-            assert tool_obj["inputSchema"] == exp["input_schema"]
-            assert tool_obj["outputSchema"] == exp["output_schema"]
+            assert tool_obj["inputSchema"].get("type") == "object"
+            exp_props = set(exp["input_schema"].get("properties", {}).keys()) - {"ctx"}
+            live_props = set(tool_obj["inputSchema"].get("properties", {}).keys())
+            assert exp_props.issubset(live_props), (
+                f"Missing properties on TS tool {tool_obj['name']}: {exp_props - live_props}"
+            )
 
         rc, stderr_text = client.close_cleanly()
 

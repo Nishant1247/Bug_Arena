@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from bugarena.server import mcp
+from bugarena import rpc_worker as mcp
 from bugarena.skills_merge import BUGARENA_PRIMARY_TOOLS, merge_both_skills
 from bugarena.skills_merge.pipeline import (
     _inventory_skill_without_exec,

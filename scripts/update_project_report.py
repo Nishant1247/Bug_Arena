@@ -21,8 +21,8 @@ from bugarena.audit.ledger import FindingLedger, FindingState
 from bugarena.audit.loop import LoopOperator
 from bugarena.audit.tools import tool_git_ls
 from bugarena.reporting.markdown_formatter import save_markdown_report
+from bugarena.rpc_worker import TOOL_DESCRIPTIONS
 from bugarena.sandbox.security import scrub_sensitive_data
-from bugarena.server import mcp
 
 
 def _run_cmd(args: list[str], cwd: Path, timeout: float = 180.0) -> tuple[int, str]:
@@ -60,15 +60,11 @@ def _git_metadata(repo: Path) -> dict[str, Any]:
 
 
 def _collect_mcp_tools() -> list[tuple[str, str]]:
-    async def _list() -> list[tuple[str, str]]:
-        tools = await mcp.list_tools()
-        out: list[tuple[str, str]] = []
-        for t in tools:
-            desc_lines = [ln.strip() for ln in (t.description or "").strip().splitlines() if ln.strip()]
-            out.append((t.name, desc_lines[0] if desc_lines else "-"))
-        return out
-
-    return asyncio.run(_list())
+    out: list[tuple[str, str]] = []
+    for name, desc in TOOL_DESCRIPTIONS.items():
+        desc_lines = [ln.strip() for ln in (desc or "").strip().splitlines() if ln.strip()]
+        out.append((name, desc_lines[0] if desc_lines else "-"))
+    return out
 
 
 def _historical_ledger_counts(repo: Path) -> dict[str, int]:

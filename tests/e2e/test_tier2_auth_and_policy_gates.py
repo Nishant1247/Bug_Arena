@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from conftest import make_dummy_chrome, serve_fixture_site
 
-from bugarena import server as srv
+from bugarena import rpc_worker as srv
 from bugarena.browser.cursor import AccessPolicy, AuthorizationError
 from bugarena.browser.discovery import BrowserInstall
 

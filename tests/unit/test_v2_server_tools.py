@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from bugarena.browser import discover_browsers
-from bugarena.server import (
+from bugarena.rpc_worker import (
     agent_scoreboard,
     browser_cursor_list,
     claim_retract,

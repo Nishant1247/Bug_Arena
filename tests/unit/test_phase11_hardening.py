@@ -12,7 +12,7 @@ from bugarena.audit.loop import LoopOperator
 from bugarena.browser.cdp import CDPClient, CDPError
 from bugarena.browser.cursor import AccessPolicy, AuthorizationError, BrowserCursor
 from bugarena.browser.questionnaire import SessionManager
-from bugarena.server import (
+from bugarena.rpc_worker import (
     browser_cursor_list,
     claim_retract,
     inspect_panel,

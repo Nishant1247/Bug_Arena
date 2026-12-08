@@ -12,7 +12,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-import bugarena.server as srv
+import bugarena.rpc_worker as srv
 import bugarena.services as services_pkg
 from bugarena.browser.cursor import AccessPolicy
 from bugarena.inspect import collectors, precision, runner
@@ -357,7 +357,7 @@ async def test_server_sync_repair_tools_auto_generate_inside_running_event_loop(
             await asyncio.sleep(0)
             return "t_gen", [cand]
 
-    with patch("bugarena.server.TournamentRunner", _FakeRunner):
+    with patch("bugarena.rpc_worker.TournamentRunner", _FakeRunner):
         t_res = srv.agent_fix_tournament(
             repo_path=str(repo),
             repro_test_file=repro.test_file_path,
@@ -398,7 +398,7 @@ async def test_server_sync_repair_tools_auto_generate_inside_running_event_loop(
             return [], None
 
     with (
-        patch("bugarena.server.TournamentRunner", _FakeRunner),
+        patch("bugarena.rpc_worker.TournamentRunner", _FakeRunner),
         patch("bugarena.services.repair_workflow.BugDiscoveryEngine", _FakeEngine),
         patch("bugarena.services.repair_workflow.validate_red_baseline", return_value=repro),
         patch("bugarena.services.repair_workflow.PatchEvaluator", _FakeEval),

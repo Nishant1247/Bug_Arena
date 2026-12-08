@@ -17,7 +17,7 @@ from conftest import (
     serve_fixture_site,
 )
 
-from bugarena import server as srv
+from bugarena import rpc_worker as srv
 from bugarena.reporting.v2_report import discover_browsers
 from bugarena.sandbox.security import SecurityViolationError
 from bugarena.truth import AgentScoreboard, Claim, ClaimLedger, EvidenceVault, TranscriptLogger

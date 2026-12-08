@@ -62,7 +62,7 @@ _ORIG_TOURNAMENT_RUNNER = TournamentRunner
 
 
 def _resolve_tournament_runner_cls() -> type[TournamentRunner]:
-    srv = sys.modules.get("bugarena.server")
+    srv = sys.modules.get("bugarena.rpc_worker")
     if srv is not None:
         srv_cls = getattr(srv, "TournamentRunner", None)
         if srv_cls is not None and srv_cls is not _ORIG_TOURNAMENT_RUNNER:
