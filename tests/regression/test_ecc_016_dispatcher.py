@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from urllib.parse import urlparse
 from unittest.mock import patch
 
 import httpx
@@ -78,4 +79,4 @@ def test_ecc_016_ollama_routing_explicit_override_null_content_and_anthropic_fal
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         _d5, e5 = asyncio.run(d._call_anthropic("claude-3-5-sonnet", "sys", "prompt"))
         assert "Missing OPENAI_API_KEY" not in e5
-        assert "api.groq.com" in requests_seen[-1][0]
+        assert urlparse(requests_seen[-1][0]).hostname == "api.groq.com"
