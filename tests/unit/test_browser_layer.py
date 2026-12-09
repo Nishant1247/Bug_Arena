@@ -2,7 +2,9 @@
 
 import ast
 import asyncio
+import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -54,7 +56,11 @@ def test_questionnaire_gate_forces_passive_when_neither_and_writes_scope(tmp_pat
     assert conf["session_token"]
     scope_md = Path(conf["scope_file"]).read_text(encoding="utf-8")
     assert "passive" in scope_md.lower()
-    assert "https://example.com" in scope_md
+    urls_in_scope = re.findall(r"https?://[^\s)>\]\"']+", scope_md)
+    assert any(
+        (parsed.scheme == "https" and parsed.hostname == "example.com")
+        for parsed in (urlparse(u) for u in urls_in_scope)
+    )
 
 
 def test_passive_policy_blocks_active_probes_and_rate_limits():
