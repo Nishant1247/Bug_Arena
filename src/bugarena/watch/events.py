@@ -137,6 +137,7 @@ class RunEventBus:
                 tool=f"event.{kind}",
                 args={"step_id": step_id, "panel": panel, "message": clean_msg, "user_assisted": user_assisted},
                 result_bytes=ev.model_dump_json(),
+                sensitive_patterns=patterns,
             )
 
         def _safe_put(target_q: asyncio.Queue[RunEvent], item: RunEvent) -> None:

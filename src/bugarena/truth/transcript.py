@@ -18,11 +18,18 @@ from bugarena.core.redaction import (
 _SENSITIVE_ARG_KEYS = ("token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie")
 
 
-def _redact_args_obj(obj: Any) -> Any:
+def _redact_args_obj(
+    obj: Any,
+    *,
+    base_dir: Path | str | None = None,
+    sensitive_patterns: tuple[str, ...] = (),
+) -> Any:
     return redact_sensitive_value(
         obj,
+        base_dir=base_dir,
+        sensitive_patterns=sensitive_patterns,
         key_pattern=DEFAULT_SENSITIVE_KEY_RE,
-        scrub_strings=False,
+        scrub_strings=True,
         redact_empty=True,
     )
 
@@ -45,11 +52,20 @@ class TranscriptLogger:
         result_bytes: bytes | str,
         status: str = "ok",
         cursor: str = "",
+        sensitive_patterns: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         raw_bytes = result_bytes.encode("utf-8") if isinstance(result_bytes, str) else bytes(result_bytes)
         result_sha = hashlib.sha256(raw_bytes).hexdigest()
-        redacted_obj = _redact_args_obj(args)
-        scrubbed_args, _ = scrub_evidence_text(json.dumps(redacted_obj, default=str), base_dir=self.run_dir)
+        redacted_obj = _redact_args_obj(
+            args,
+            base_dir=self.run_dir,
+            sensitive_patterns=sensitive_patterns,
+        )
+        scrubbed_args, _ = scrub_evidence_text(
+            json.dumps(redacted_obj, default=str),
+            base_dir=self.run_dir,
+            sensitive_patterns=sensitive_patterns,
+        )
         record = {
             "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
