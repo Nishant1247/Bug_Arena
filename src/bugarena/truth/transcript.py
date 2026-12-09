@@ -66,12 +66,15 @@ class TranscriptLogger:
             base_dir=self.run_dir,
             sensitive_patterns=sensitive_patterns,
         )
+        scrubbed_args_bytes = scrubbed_args.encode("utf-8")
+        args_sha = hashlib.sha256(scrubbed_args_bytes).hexdigest()
         record = {
             "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
             "cursor": cursor,
             "tool": tool,
-            "args": scrubbed_args,
+            "args_sha256": args_sha,
+            "args_bytes": len(scrubbed_args_bytes),
             "result_sha256": result_sha,
             "result_bytes": len(raw_bytes),
             "status": status,
