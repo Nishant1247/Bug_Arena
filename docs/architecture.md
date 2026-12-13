@@ -2,9 +2,17 @@
 
 [Documentation index](README.md) · [Project overview](../README.md)
 
+## MCP gateway and worker
+
+The [TypeScript gateway](../packages/mcp-ts/src/index.ts) owns the MCP stdio connection. Its [tool registry](../packages/mcp-ts/src/tools/registry.ts) builds the 38 input schemas once. The same definitions supply the tool list, validate calls and apply defaults before dispatch. Object results include both structured content and a compact JSON text representation.
+
+The [router](../packages/mcp-ts/src/router/engineRouter.ts) starts one client per engine on demand. The [Python worker](../src/bugarena/rpc_worker.py) handles the public tools. Named Go and Rust binaries can handle their specific internal methods. The [worker client](../packages/mcp-ts/src/rpc/workerClient.ts) correlates newline-delimited JSON replies by request ID, ignores late replies after a timeout, and rejects outstanding calls if the worker exits. The next call starts a fresh worker.
+
+The [shared redactor](../src/bugarena/core/redaction.py) resolves the workspace once for each payload. It masks credentials and local paths, then applies header and personal-data rules to evidence. The [tool response policy](../src/bugarena/services/payload_redaction.py) keeps artifact paths, session tokens and boolean flags usable by the client. Keep returned session tokens private.
+
 ## Repair pipeline
 
-The [MCP server](../src/bugarena/server.py) orchestrates these components. Supplying candidate diffs exercises the repair flow without model generation.
+Supplying candidate diffs exercises the repair flow without model generation.
 
 | Package | Responsibility |
 | --- | --- |
@@ -33,7 +41,7 @@ The precision website audit uses specialist Chrome collectors for discovery and 
 
 Each MCP round advances one route at desktop, tablet and mobile sizes. The run directory holds the precision ledger, evidence manifest and artifacts. The ledger preserves completed rounds between calls in the same MCP session. The session grant and token are process-local. At report time the server checks the final gate and verifies the vault before exporting evidence links, affected locations and retractions. The optional user API mirrors audit data and learned rules.
 
-Repair registries in `server.py` are bounded, process-local structures. Restarting the server loses those in-memory IDs. Audit runs are persisted by [LoopOperator](../src/bugarena/audit/loop.py); inspect `audit_status` rather than assuming every finding is confirmed.
+The [repair registries](../src/bugarena/services/repair_state.py) are bounded and process-local. Restarting the worker loses those in-memory IDs. [LoopOperator](../src/bugarena/audit/loop.py) persists audit runs. Inspect `audit_status` to see which findings are confirmed.
 
 The [fix loop](../src/bugarena/audit/fix_loop.py) evaluates candidate patches in temporary workspaces. Its result is an evaluation and champion identifier, not automatic application to the user's checkout. Review an exported diff before applying it.
 

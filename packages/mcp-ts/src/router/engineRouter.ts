@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WorkerClient, WorkerClientOptions } from "../rpc/workerClient.js";
+import { WorkerClient, type WorkerClientOptions } from "../rpc/workerClient.js";
 
 export type EngineName = "python" | "go-runner" | "rust-sec";
 
@@ -90,19 +90,6 @@ export function discoverBinary(
     }
   }
 
-  if (fs.existsSync(binDir)) {
-    try {
-      const entries = fs.readdirSync(binDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isFile() && !entry.name.endsWith(".md") && !entry.name.endsWith(".txt")) {
-          return path.join(binDir, entry.name);
-        }
-      }
-    } catch {
-      // Ignore unreadable bin directory
-    }
-  }
-
   return null;
 }
 
@@ -150,9 +137,7 @@ export class EngineRouter {
   private readonly onStderr?: (engine: EngineName, chunk: string) => void;
   private readonly clientFactory: (options: WorkerClientOptions) => WorkerClient;
 
-  private pythonClient: WorkerClient | null = null;
-  private goClient: WorkerClient | null = null;
-  private rustClient: WorkerClient | null = null;
+  private readonly clients = new Map<EngineName, WorkerClient>();
 
   constructor(options: EngineRouterOptions = {}) {
     this.env = options.env ?? process.env;
@@ -167,27 +152,21 @@ export class EngineRouter {
     this.clientFactory =
       options.clientFactory ?? ((opts) => new WorkerClient(opts));
 
-    this.goRunnerBin =
-      options.goRunnerBin !== undefined
-        ? isExistingFile(options.goRunnerBin)
-          ? options.goRunnerBin
-          : null
-        : discoverBinary(
-            this.env.BUGARENA_GO_RUNNER_BIN,
-            path.join(this.repoRoot, "engines", "go-runner", "bin"),
-            ["go-runner"]
-          );
+    this.goRunnerBin = this.resolveBinary(
+      "go-runner", options.goRunnerBin, this.env.BUGARENA_GO_RUNNER_BIN
+    );
+    this.rustSecBin = this.resolveBinary(
+      "rust-sec", options.rustSecBin, this.env.BUGARENA_RUST_SEC_BIN
+    );
+  }
 
-    this.rustSecBin =
-      options.rustSecBin !== undefined
-        ? isExistingFile(options.rustSecBin)
-          ? options.rustSecBin
-          : null
-        : discoverBinary(
-            this.env.BUGARENA_RUST_SEC_BIN,
-            path.join(this.repoRoot, "engines", "rust-sec", "bin"),
-            ["rust-sec"]
-          );
+  private resolveBinary(
+    name: "go-runner" | "rust-sec",
+    override: string | null | undefined,
+    configured: string | undefined
+  ): string | null {
+    if (override !== undefined) return isExistingFile(override) ? override : null;
+    return discoverBinary(configured, path.join(this.repoRoot, "engines", name, "bin"), [name]);
   }
 
   public getCapabilities(): EngineCapabilities {
@@ -209,14 +188,12 @@ export class EngineRouter {
     return "python";
   }
 
-  public async call<TResult = Record<string, unknown>>(
+  public call<TResult = Record<string, unknown>>(
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs?: number
   ): Promise<TResult> {
-    const engine = this.selectEngine(method);
-    const client = this.getOrCreateClient(engine);
-    return client.call<TResult>(method, params, timeoutMs);
+    return this.callEngine<TResult>(this.selectEngine(method), method, params, timeoutMs);
   }
 
   public async callEngine<TResult = Record<string, unknown>>(
@@ -239,79 +216,44 @@ export class EngineRouter {
   }
 
   public async close(): Promise<void> {
-    const clients = [this.pythonClient, this.goClient, this.rustClient].filter(
-      (c): c is WorkerClient => c !== null
-    );
-    this.pythonClient = null;
-    this.goClient = null;
-    this.rustClient = null;
-    await Promise.all(clients.map((c) => c.close()));
+    const clients = [...this.clients.values()];
+    this.clients.clear();
+    await Promise.all(clients.map((client) => client.close()));
   }
 
   private getOrCreateClient(engine: EngineName): WorkerClient {
-    if (engine === "go-runner") {
-      if (!this.goRunnerBin) {
-        throw new Error("go-runner binary is not available");
-      }
-      if (!this.goClient) {
-        this.goClient = this.clientFactory({
-          name: "go-runner",
-          command: this.goRunnerBin,
-          args: [],
-          cwd: this.repoRoot,
-          env: this.env,
-          defaultTimeoutMs: this.defaultTimeoutMs,
-          onStderr: this.onStderr
-            ? (chunk) => this.onStderr!("go-runner", chunk)
-            : undefined,
-        });
-      }
-      return this.goClient;
-    }
+    const existing = this.clients.get(engine);
+    if (existing) return existing;
 
-    if (engine === "rust-sec") {
-      if (!this.rustSecBin) {
-        throw new Error("rust-sec binary is not available");
-      }
-      if (!this.rustClient) {
-        this.rustClient = this.clientFactory({
-          name: "rust-sec",
-          command: this.rustSecBin,
-          args: [],
-          cwd: this.repoRoot,
-          env: this.env,
-          defaultTimeoutMs: this.defaultTimeoutMs,
-          onStderr: this.onStderr
-            ? (chunk) => this.onStderr!("rust-sec", chunk)
-            : undefined,
-        });
-      }
-      return this.rustClient;
-    }
+    const commands = {
+      python: this.pythonCommand,
+      "go-runner": this.goRunnerBin,
+      "rust-sec": this.rustSecBin,
+    };
+    const command = commands[engine];
+    if (!command) throw new Error(`${engine} binary is not available`);
 
-    if (!this.pythonClient) {
-      const srcPath = path.join(this.repoRoot, "src");
-      const existingPyPath = this.env.PYTHONPATH ?? "";
-      const pythonPath = existingPyPath
-        ? `${srcPath}${path.delimiter}${existingPyPath}`
-        : srcPath;
+    const onStderr = this.onStderr;
+    const client = this.clientFactory({
+      name: engine,
+      command,
+      args: engine === "python" ? this.pythonArgs : [],
+      cwd: this.repoRoot,
+      env: engine === "python" ? this.pythonEnvironment() : this.env,
+      defaultTimeoutMs: this.defaultTimeoutMs,
+      onStderr: onStderr && ((chunk) => onStderr(engine, chunk)),
+    });
+    this.clients.set(engine, client);
+    return client;
+  }
 
-      this.pythonClient = this.clientFactory({
-        name: "python",
-        command: this.pythonCommand,
-        args: this.pythonArgs,
-        cwd: this.repoRoot,
-        env: {
-          ...this.env,
-          PYTHONPATH: pythonPath,
-          PYTHONUNBUFFERED: "1",
-        },
-        defaultTimeoutMs: this.defaultTimeoutMs,
-        onStderr: this.onStderr
-          ? (chunk) => this.onStderr!("python", chunk)
-          : undefined,
-      });
-    }
-    return this.pythonClient;
+  private pythonEnvironment(): NodeJS.ProcessEnv {
+    return {
+      ...this.env,
+      PYTHONPATH: [path.join(this.repoRoot, "src"), this.env.PYTHONPATH]
+        .filter(Boolean)
+        .join(path.delimiter),
+      PYTHONUNBUFFERED: "1",
+    };
   }
 }

@@ -1,8 +1,39 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { EngineRouter, resolveRepoRoot } from "../src/router/engineRouter.js";
+
+test("the linked gateway entrypoint answers an MCP handshake", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp gateway "));
+  const link = path.join(root, "linked #package");
+  t.after(() => {
+    if (fs.existsSync(link)) fs.unlinkSync(link);
+    fs.rmdirSync(root);
+  });
+  const dist = fileURLToPath(new URL("../src/", import.meta.url));
+  fs.symlinkSync(dist, link, process.platform === "win32" ? "junction" : "dir");
+  const initialize = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "linked-cli-test", version: "1" },
+    },
+  };
+  const response = execFileSync(process.execPath, [path.join(link, "index.js")], {
+    input: JSON.stringify(initialize) + "\n",
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  assert.equal(JSON.parse(response).result.serverInfo.name, "bugarena");
+});
 
 test("Integration: Python RPC worker health + session_prepare round-trip", async (t) => {
   const repoRoot = resolveRepoRoot();

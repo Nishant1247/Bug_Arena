@@ -1,6 +1,16 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z, ZodRawShape } from "zod";
-import { EngineRouter } from "../router/engineRouter.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  McpError,
+  ErrorCode,
+  type CallToolResult,
+  type Tool,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z, type ZodRawShape } from "zod";
+import type { EngineRouter } from "../router/engineRouter.js";
+import { JsonRpcError } from "../rpc/workerClient.js";
 
 export interface BugArenaToolDefinition {
   name: string;
@@ -410,55 +420,61 @@ export const BUGARENA_TOOLS: readonly BugArenaToolDefinition[] = [
   },
 ];
 
-export function registerBugArenaTools(
-  server: McpServer,
-  router: EngineRouter
-): string[] {
-  const registered: string[] = [];
+function toolError(message: string): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: message }) }] };
+}
 
-  for (const tool of BUGARENA_TOOLS) {
-    server.registerTool(
-      tool.name,
-      {
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      },
-      async (args: Record<string, unknown>) => {
-        try {
-          const result = await router.call<Record<string, unknown>>(
-            tool.name,
-            args ?? {}
-          );
-          const text = JSON.stringify(result, null, 2);
-          if (
-            result !== null &&
-            typeof result === "object" &&
-            !Array.isArray(result)
-          ) {
-            return {
-              content: [{ type: "text" as const, text }],
-              structuredContent: result,
-            };
-          }
-          return {
-            content: [{ type: "text" as const, text }],
-          };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: JSON.stringify({ error: message }),
-              },
-            ],
-            isError: true,
-          };
-        }
-      }
-    );
-    registered.push(tool.name);
+function toolResult(value: unknown): CallToolResult {
+  const result: CallToolResult = {
+    content: [{ type: "text", text: JSON.stringify(value ?? null) }],
+  };
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    result.structuredContent = value as Record<string, unknown>;
+  }
+  return result;
+}
+
+export function registerBugArenaTools(server: McpServer, router: EngineRouter): string[] {
+  // Compile each schema once. Listing and dispatch share the same ordered catalog.
+  const schemas = new Map<string, z.ZodObject<ZodRawShape>>();
+  const tools: Tool[] = [];
+  for (const { name, description, inputSchema } of BUGARENA_TOOLS) {
+    if (schemas.has(name)) throw new Error(`Duplicate tool: ${name}`);
+    const schema = z.object(inputSchema);
+    schemas.set(name, schema);
+    tools.push({
+      name,
+      description,
+      inputSchema: { ...toJsonSchemaCompat(schema), type: "object" },
+      execution: { taskSupport: "forbidden" },
+    });
   }
 
-  return registered;
+  const protocol = server.server;
+  protocol.assertCanSetRequestHandler("tools/list");
+  protocol.assertCanSetRequestHandler("tools/call");
+  protocol.registerCapabilities({ tools: { listChanged: true } });
+  protocol.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+  protocol.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    if (params.task) {
+      throw new McpError(ErrorCode.InvalidParams, "Background tasks are unsupported");
+    }
+    const { name } = params;
+    const schema = schemas.get(name);
+    if (!schema) return toolError("Unknown tool: " + name);
+
+    const args = schema.safeParse(params.arguments ?? {});
+    if (!args.success) {
+      const field = args.error.issues[0].path.join(".") || "arguments";
+      return toolError(`Invalid arguments for tool ${name}: check ${field}`);
+    }
+    try {
+      return toolResult(await router.call(name, args.data));
+    } catch (error) {
+      // The Python worker scrubs RPC errors. Transport exceptions may contain local paths.
+      const detail = error instanceof JsonRpcError ? error.message : "Worker request failed";
+      return toolError(`Error executing tool ${name}: ${detail}`);
+    }
+  });
+  return [...schemas.keys()];
 }

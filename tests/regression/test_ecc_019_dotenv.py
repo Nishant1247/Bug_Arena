@@ -15,7 +15,8 @@ def test_ecc_019_explicit_path_and_no_cwd_autoload(tmp_path, monkeypatch):
     (cwd_dir / ".env").write_text("UNTRUSTED_CWD_KEY=injected\n", encoding="utf-8")
 
     monkeypatch.chdir(cwd_dir)
-    with patch.dict(os.environ, {}, clear=False):
+    # Restoring the whole process environment loses empty variables on Windows.
+    with patch.object(os, "environ", os.environ.copy()):
         for k in ("CUSTOM_A", "CUSTOM_B", "UNTRUSTED_CWD_KEY"):
             os.environ.pop(k, None)
 
@@ -38,7 +39,7 @@ def test_ecc_019_utf16_and_blank_key_fallback(tmp_path):
     p1.write_text("EMPTY_KEY=\nSHARED_KEY=  \n", encoding="utf-16")
     p2.write_text("EMPTY_KEY=real_secret\nHASH_VAL=abc#not_comment\n", encoding="utf-8-sig")
 
-    with patch.dict(os.environ, {}, clear=False):
+    with patch.object(os, "environ", os.environ.copy()):
         for k in ("EMPTY_KEY", "SHARED_KEY", "HASH_VAL"):
             os.environ.pop(k, None)
         load_env_file(p1)

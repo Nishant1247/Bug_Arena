@@ -66,21 +66,18 @@ BUGARENA_PRIMARY_TOOLS: tuple[str, ...] = (
 
 
 def get_live_primary_tools(*, load_server: bool = False) -> tuple[str, ...]:
-    """Return live MCP tool names when bugarena.server is loaded (or requested), else static baseline."""
-    server_mod = sys.modules.get("bugarena.server")
-    if server_mod is None and load_server:
-        import bugarena.server as server_mod
+    """Use the worker's tool list without starting it during skill inventory."""
+    worker_mod = sys.modules.get("bugarena.rpc_worker")
+    if worker_mod is None and load_server:
+        import bugarena.rpc_worker as worker_mod
 
-    mcp_obj = getattr(server_mod, "mcp", None) if server_mod is not None else None
-    tool_mgr = getattr(mcp_obj, "_tool_manager", None) if mcp_obj is not None else None
-    if tool_mgr is not None and hasattr(tool_mgr, "list_tools"):
-        return tuple(t.name for t in tool_mgr.list_tools())
-    return BUGARENA_PRIMARY_TOOLS
+    return tuple(getattr(worker_mod, "TOOL_NAMES", BUGARENA_PRIMARY_TOOLS))
 
 
 def verify_primary_tools_parity(*, load_server: bool = False) -> bool:
-    """Verify static BUGARENA_PRIMARY_TOOLS matches registered tools on bugarena.server.mcp."""
+    """Check the registered worker tools against the static inventory in order."""
     return get_live_primary_tools(load_server=load_server) == BUGARENA_PRIMARY_TOOLS
+
 
 _DANGEROUS_CALLS = frozenset({
     "eval", "exec", "compile", "__import__", "system", "popen", "Popen", "run",

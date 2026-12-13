@@ -1,3 +1,6 @@
+#!/usr/bin/env node
+import { existsSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { EngineRouter } from "./router/engineRouter.js";
@@ -24,13 +27,10 @@ export function createBugArenaGateway(
 
   const registeredTools = registerBugArenaTools(server, router);
 
-  let closing = false;
-  const shutdown = async (): Promise<void> => {
-    if (closing) {
-      return;
-    }
-    closing = true;
-    await Promise.allSettled([server.close(), router.close()]);
+  let closing: Promise<void> | undefined;
+  const shutdown = (): Promise<void> => {
+    closing ??= Promise.allSettled([server.close(), router.close()]).then(() => undefined);
+    return closing;
   };
 
   return { server, router, registeredTools, shutdown };
@@ -55,9 +55,12 @@ export async function main(): Promise<void> {
   await gateway.server.connect(transport);
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined &&
-  import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+// Older Node versions resolve module URLs through links but leave argv unchanged.
+const entry = process.argv[1];
+const isEntrypoint = import.meta.main ?? (
+  entry !== undefined && existsSync(entry) &&
+  import.meta.url === pathToFileURL(realpathSync(entry)).href
+);
 
 if (isEntrypoint) {
   main().catch((err) => {

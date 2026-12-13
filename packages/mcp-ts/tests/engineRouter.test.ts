@@ -125,3 +125,39 @@ test("EngineRouter honors BUGARENA_GO_RUNNER_BIN and BUGARENA_RUST_SEC_BIN env o
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("unrelated files in an engine directory never become worker commands", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bugarena-router-stale-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, "engines", "go-runner", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, ".gitkeep"), "");
+  const router = new EngineRouter({ repoRoot: root, env: {} });
+  assert.equal(router.goRunnerBin, null);
+  assert.equal(router.selectEngine("run_tests_parallel"), "python");
+  await router.close();
+});
+
+test("the router lazily creates one client per engine and rebuilds it after close", async () => {
+  const created: WorkerClientOptions[] = [];
+  const router = new EngineRouter({
+    goRunnerBin: process.execPath,
+    rustSecBin: process.execPath,
+    env: { PYTHONPATH: "other" },
+    clientFactory: (options) => {
+      created.push(options);
+      return makeFakeClientFactory([])(options);
+    },
+  });
+  assert.equal(created.length, 0);
+  await Promise.all([router.call("health"), router.call("session_prepare"), router.call("health")]);
+  await router.callEngine("go-runner", "health");
+  await router.callEngine("rust-sec", "health");
+  assert.deepEqual(created.map((item) => item.name), ["python", "go-runner", "rust-sec"]);
+  assert.equal(created[0].env?.PYTHONPATH, path.join(router.repoRoot, "src") + path.delimiter + "other");
+  assert.equal(created[1].env?.PYTHONPATH, "other");
+  await router.close();
+  await router.call("health");
+  assert.equal(created.length, 4);
+  await router.close();
+});

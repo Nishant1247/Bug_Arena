@@ -1,4 +1,4 @@
-"""Regression test for ECC-036: check_api_keys --dry-run, JSON error guard, and no user-specific paths."""
+"""Regression test for ECC-036: check_api_keys --dry-run and JSON error guard."""
 
 import importlib.util
 import subprocess
@@ -19,9 +19,8 @@ def _load_script_module():
     return mod
 
 
-def test_ecc_036_no_hardcoded_user_path_and_dry_run_cli():
+def test_ecc_036_dry_run_cli():
     text = SCRIPT_PATH.read_text(encoding="utf-8")
-    assert "nisha" not in text
     assert "--dry-run" in text
 
     res = subprocess.run(

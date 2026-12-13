@@ -1,5 +1,6 @@
-import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
 
 export interface JsonRpcErrorObject {
   code: number;
@@ -31,7 +32,6 @@ export interface WorkerClientOptions {
 }
 
 interface PendingRequest {
-  method: string;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer: NodeJS.Timeout;
@@ -44,26 +44,49 @@ interface JsonRpcResponse {
   error?: JsonRpcErrorObject;
 }
 
-/**
- * Persistent NDJSON JSON-RPC 2.0 stdio client and child-process supervisor.
- */
-export class WorkerClient extends EventEmitter {
-  private readonly options: WorkerClientOptions;
-  private readonly defaultTimeoutMs: number;
-  private readonly maxStderrBytes: number;
-  private child: ChildProcessWithoutNullStreams | null = null;
-  private nextId = 1;
-  private stdoutBuffer = "";
-  private stderrChunks: string[] = [];
-  private stderrBytes = 0;
-  private readonly pending = new Map<number, PendingRequest>();
-  private closing = false;
+/** A fixed-size byte ring. Drop an incomplete leading UTF-8 character on read. */
+class DiagnosticTail {
+  private readonly bytes: Buffer;
+  private offset = 0;
+  private size = 0;
 
-  constructor(options: WorkerClientOptions) {
+  constructor(limit: number) {
+    this.bytes = Buffer.alloc(limit);
+  }
+
+  append(text: string): void {
+    const capacity = this.bytes.length;
+    if (!capacity) return;
+    const data = Buffer.from(text).subarray(-capacity);
+    const written = data.copy(this.bytes, this.offset);
+    if (written < data.length) data.copy(this.bytes, 0, written);
+    this.offset = (this.offset + data.length) % capacity;
+    this.size = Math.min(capacity, this.size + data.length);
+  }
+
+  toString(): string {
+    if (this.size < this.bytes.length) return this.bytes.toString("utf8", 0, this.size);
+    const tail = Buffer.concat([
+      this.bytes.subarray(this.offset),
+      this.bytes.subarray(0, this.offset),
+    ]);
+    let start = 0;
+    while (start < tail.length && (tail[start] & 0xc0) === 0x80) start++;
+    return tail.toString("utf8", start);
+  }
+}
+
+/** Persistent NDJSON JSON-RPC 2.0 stdio client and child-process supervisor. */
+export class WorkerClient extends EventEmitter {
+  private readonly diagnostics: DiagnosticTail;
+  private readonly pending = new Map<number, PendingRequest>();
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private closing?: Promise<void>;
+  private nextId = 1;
+
+  constructor(private readonly options: WorkerClientOptions) {
     super();
-    this.options = options;
-    this.defaultTimeoutMs = options.defaultTimeoutMs ?? 120_000;
-    this.maxStderrBytes = options.maxStderrBytes ?? 64 * 1024;
+    this.diagnostics = new DiagnosticTail(options.maxStderrBytes ?? 64 * 1024);
   }
 
   public get name(): string {
@@ -75,51 +98,44 @@ export class WorkerClient extends EventEmitter {
   }
 
   public getStderr(): string {
-    return this.stderrChunks.join("");
+    return this.diagnostics.toString();
   }
 
   public start(): void {
-    if (this.isRunning()) {
-      return;
-    }
-
-    this.closing = false;
-    this.stdoutBuffer = "";
-
+    if (this.closing) throw new Error(`Worker "${this.name}" is closing`);
+    if (this.child) return;
     const child = spawn(this.options.command, this.options.args ?? [], {
       cwd: this.options.cwd,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-
     this.child = child;
 
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      this.handleStdoutChunk(chunk);
-    });
+    const onError = (err: Error) => {
+      if (this.child !== child) return;
+      this.rejectAllPending(new Error(`Worker "${this.name}" process error: ${err.message}`));
+      // An unhandled EventEmitter "error" would take down the whole MCP gateway.
+      if (this.listenerCount("error")) this.emit("error", err);
+    };
+    child.on("error", onError);
+    child.stdin.on("error", onError);
+    child.stderr.on("error", onError);
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity, terminal: false });
+    lines.on("error", onError);
+    lines.on("line", (line) => this.handleStdoutLine(line));
 
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      this.appendStderr(chunk);
-      if (this.options.onStderr) {
-        this.options.onStderr(chunk);
-      }
+      this.diagnostics.append(chunk);
+      this.options.onStderr?.(chunk);
       this.emit("stderr", chunk);
     });
 
-    child.on("error", (err: Error) => {
-      this.rejectAllPending(
-        new Error(`Worker "${this.name}" process error: ${err.message}`)
-      );
-      this.emit("error", err);
-    });
-
-    child.on("exit", (code, signal) => {
-      const wasClosing = this.closing;
+    // "close" follows stream drainage, so a final reply can still settle its request.
+    child.once("close", (code, signal) => {
       this.child = null;
-      const reason = wasClosing
+      const reason = this.closing
         ? `Worker "${this.name}" closed`
         : `Worker "${this.name}" exited unexpectedly (code=${code}, signal=${signal})`;
       this.rejectAllPending(new Error(reason));
@@ -130,159 +146,92 @@ export class WorkerClient extends EventEmitter {
   public async call<TResult = Record<string, unknown>>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs?: number
+    timeoutMs = this.options.defaultTimeoutMs ?? 120_000
   ): Promise<TResult> {
-    if (!this.isRunning()) {
-      this.start();
-    }
-
+    this.start();
     const child = this.child;
-    if (!child || !child.stdin.writable) {
+    if (!child?.stdin.writable || !this.isRunning()) {
       throw new Error(`Worker "${this.name}" stdin is not writable`);
     }
 
     const id = this.nextId++;
-    const effectiveTimeout = timeoutMs ?? this.defaultTimeoutMs;
-    const payload = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      method,
-      params,
-    });
-
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     return new Promise<TResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(
-          new Error(
-            `Worker "${this.name}" timed out after ${effectiveTimeout}ms calling "${method}"`
-          )
+        this.takePending(id)?.reject(
+          new Error(`Worker "${this.name}" timed out after ${timeoutMs}ms calling "${method}"`)
         );
-      }, effectiveTimeout);
+      }, timeoutMs);
 
-      this.pending.set(id, {
-        method,
-        resolve: (value: unknown) => resolve(value as TResult),
-        reject,
-        timer,
-      });
-
-      child.stdin.write(`${payload}\n`, "utf8", (err) => {
+      this.pending.set(id, { resolve: (value) => resolve(value as TResult), reject, timer });
+      child.stdin.write(payload + "\n", "utf8", (err) => {
         if (err) {
-          const entry = this.pending.get(id);
-          if (entry) {
-            clearTimeout(entry.timer);
-            this.pending.delete(id);
-            reject(
-              new Error(`Failed writing to worker "${this.name}": ${err.message}`)
-            );
-          }
+          this.takePending(id)?.reject(
+            new Error(`Failed writing to worker "${this.name}": ${err.message}`)
+          );
         }
       });
     });
   }
 
-  public async close(): Promise<void> {
+  public close(): Promise<void> {
+    if (this.closing) return this.closing;
     const child = this.child;
-    if (!child) {
-      return;
-    }
+    if (!child) return Promise.resolve();
 
-    this.closing = true;
     this.rejectAllPending(new Error(`Worker "${this.name}" closed`));
-
-    await new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.killed) {
-        this.child = null;
-        resolve();
-        return;
-      }
-
-      const forceKillTimer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore if already dead
-        }
-      }, 2000);
-
-      child.once("exit", () => {
-        clearTimeout(forceKillTimer);
-        this.child = null;
+    this.closing = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+      child.once("close", () => {
+        clearTimeout(timer);
+        this.closing = undefined;
         resolve();
       });
-
-      try {
-        child.stdin.end();
-      } catch {
-        // Ignore
-      }
-
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        clearTimeout(forceKillTimer);
-        this.child = null;
-        resolve();
-      }
+      child.stdin.end();
+      child.kill("SIGTERM");
     });
-  }
-
-  private handleStdoutChunk(chunk: string): void {
-    this.stdoutBuffer += chunk;
-    let newlineIndex = this.stdoutBuffer.indexOf("\n");
-    while (newlineIndex !== -1) {
-      const line = this.stdoutBuffer.slice(0, newlineIndex).trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
-      if (line.length > 0) {
-        this.handleStdoutLine(line);
-      }
-      newlineIndex = this.stdoutBuffer.indexOf("\n");
-    }
+    return this.closing;
   }
 
   private handleStdoutLine(line: string): void {
+    if (!line.trim()) return;
     let parsed: JsonRpcResponse;
     try {
-      parsed = JSON.parse(line) as JsonRpcResponse;
+      parsed = JSON.parse(line);
     } catch {
-      this.appendStderr(`[WorkerClient] Ignored non-JSON stdout line: ${line}\n`);
+      this.diagnostics.append("[WorkerClient] Ignored non-JSON stdout line\n");
       return;
     }
 
-    if (typeof parsed.id !== "number") {
-      return;
-    }
+    if (typeof parsed?.id !== "number") return;
+    const entry = this.takePending(parsed.id);
+    if (!entry) return; // A timed-out request can still produce a late response.
 
-    const entry = this.pending.get(parsed.id);
-    if (!entry) {
-      return;
+    const { error, jsonrpc } = parsed;
+    const validVersion = jsonrpc === undefined || jsonrpc === "2.0";
+    if (validVersion && ("result" in parsed) !== ("error" in parsed)) {
+      if ("result" in parsed) return entry.resolve(parsed.result);
+      if (error && typeof error.code === "number" && typeof error.message === "string") {
+        return entry.reject(new JsonRpcError(error));
+      }
     }
-
-    clearTimeout(entry.timer);
-    this.pending.delete(parsed.id);
-
-    if (parsed.error) {
-      entry.reject(new JsonRpcError(parsed.error));
-    } else {
-      entry.resolve(parsed.result);
-    }
+    entry.reject(new Error(`Invalid JSON-RPC response from worker "${this.name}"`));
   }
 
-  private appendStderr(chunk: string): void {
-    this.stderrChunks.push(chunk);
-    this.stderrBytes += Buffer.byteLength(chunk, "utf8");
-    while (this.stderrBytes > this.maxStderrBytes && this.stderrChunks.length > 1) {
-      const removed = this.stderrChunks.shift()!;
-      this.stderrBytes -= Buffer.byteLength(removed, "utf8");
+  private takePending(id: number): PendingRequest | undefined {
+    const entry = this.pending.get(id);
+    if (entry) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
     }
+    return entry;
   }
 
   private rejectAllPending(error: Error): void {
-    for (const [id, entry] of this.pending.entries()) {
+    for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(error);
-      this.pending.delete(id);
     }
+    this.pending.clear();
   }
 }

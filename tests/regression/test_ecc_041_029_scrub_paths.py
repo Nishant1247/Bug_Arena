@@ -1,8 +1,5 @@
 """Regression test for ECC-041 and ECC-029 (BA-019): validate_safe_path & scrub_sensitive_data."""
 
-import os
-from unittest.mock import patch
-
 import pytest
 
 from bugarena.sandbox.runner import run_sandboxed_command
@@ -39,11 +36,11 @@ def test_ecc_029_scrub_sensitive_data_order_slashes_and_tokens():
         assert secret not in scrubbed
 
 
-def test_ecc_029_runner_error_and_env_scrubbing(tmp_path):
-    with patch.dict(os.environ, {"STRIPE_SK": "sk_test_custom_secret_val_123"}):
-        out = run_sandboxed_command(
-            tmp_path,
-            ["nonexistent_binary_for_test_xyz"],
-        )
-        assert out.exit_code != 0
-        assert str(tmp_path) not in out.stderr
+def test_ecc_029_runner_error_and_env_scrubbing(tmp_path, monkeypatch):
+    monkeypatch.setenv("STRIPE_SK", "sk_test_custom_secret_val_123")
+    out = run_sandboxed_command(
+        tmp_path,
+        ["nonexistent_binary_for_test_xyz"],
+    )
+    assert out.exit_code != 0
+    assert str(tmp_path) not in out.stderr

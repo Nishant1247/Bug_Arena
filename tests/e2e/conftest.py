@@ -47,9 +47,9 @@ def resolve_bugarena_cli() -> list[str] | None:
 
 
 def resolve_ts_mcp_gateway() -> list[str] | None:
-    """Resolve the built TypeScript central MCP gateway (`packages/mcp-ts/dist/index.js`)."""
+    """Resolve the built TypeScript central MCP gateway (`packages/mcp-ts/dist/src/index.js`)."""
     node_bin = shutil.which("node")
-    dist_entry = REPO_ROOT / "packages" / "mcp-ts" / "dist" / "index.js"
+    dist_entry = REPO_ROOT / "packages" / "mcp-ts" / "dist" / "src" / "index.js"
     if node_bin and dist_entry.is_file():
         return [node_bin, str(dist_entry)]
     return None
@@ -288,6 +288,8 @@ class StdioMCPClient:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["BUGARENA_NO_BROWSER_OPEN"] = "1"
+        env["BUGARENA_STATE_DIR"] = str(self.cwd / ".bugarena")
+        env["BUGARENA_PYTHON_BIN"] = sys.executable
         self.proc = subprocess.Popen(
             self.cmd,
             cwd=str(self.cwd),

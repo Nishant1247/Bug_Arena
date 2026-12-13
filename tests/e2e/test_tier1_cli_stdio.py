@@ -1,4 +1,4 @@
-"""Tier 1: CLI (`bugarena`) & `python -m bugarena.server` stdio JSON-RPC handshake & tool calls."""
+"""Tier 1: the built TypeScript gateway's stdio MCP handshake and tool calls."""
 
 from __future__ import annotations
 

@@ -15,7 +15,7 @@ BugArena is a local Model Context Protocol (MCP) server. Connect it to your clie
 
 ## Quickstart
 
-Install **Python 3.11+** and **Git**. Use GitHub's **Code** menu to clone the repository on `main`, then open a terminal in its root. Your MCP client must support local stdio servers. Manual patch evaluation and offline repository audits need no API key.
+Install **Python 3.11+**, **Node.js 20+** with npm, and **Git**. Clone the repository and run these commands from its root. Manual patch evaluation and offline repository audits need no API key.
 
 <details open>
 <summary><strong>Windows / PowerShell</strong></summary>
@@ -23,7 +23,8 @@ Install **Python 3.11+** and **Git**. Use GitHub's **Code** menu to clone the re
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\bugarena.exe
+npm.cmd --prefix packages/mcp-ts ci
+npm.cmd --prefix packages/mcp-ts run build
 ```
 
 </details>
@@ -34,34 +35,30 @@ py -3.11 -m venv .venv
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
-.venv/bin/bugarena
+npm --prefix packages/mcp-ts ci
+npm --prefix packages/mcp-ts run build
 ```
 
 </details>
 
-The server waits for MCP messages over stdin/stdout. It does not open a web page. `python -m bugarena.server` also works with the installed environment's Python.
+### Connect an MCP client
 
-<details>
-<summary><strong>Connect an MCP client</strong></summary>
-
-For clients accepting `mcpServers`, replace the executable path below with your absolute virtual-environment path. Other clients may use a different configuration envelope. The command and arguments are the same.
+Point your stdio client at the TypeScript gateway. Replace `<absolute-repo-path>` with your checkout's location. Use forward slashes in the JSON path, including on Windows. If the client cannot find Node on its PATH, use the absolute path to the Node executable.
 
 ```json
 {
   "mcpServers": {
     "bugarena": {
-      "command": "<absolute-repo-path>/.venv/Scripts/python.exe",
-      "args": ["-m", "bugarena.server"]
+      "command": "node",
+      "args": ["<absolute-repo-path>/packages/mcp-ts/dist/src/index.js"]
     }
   }
 }
 ```
 
-On macOS/Linux use `<absolute-repo-path>/.venv/bin/python`. Reload the client's MCP connection and inspect its tool list for the tools below.
+Reload the connection and check that the client lists all 38 tools. The gateway starts a Python worker on the first tool call, using the repository's virtual environment by default. Set `BUGARENA_PYTHON_BIN` to select another interpreter with BugArena installed.
 
-For the **TypeScript central MCP gateway** (`packages/mcp-ts/`), build it with `npm install && npm run build` inside `packages/mcp-ts/` and point your MCP client to `node <absolute-repo-path>/packages/mcp-ts/dist/index.js`. It supervises `python -m bugarena.rpc_worker` and automatically routes to compiled `go-runner` / `rust-sec` engines when available.
-
-</details>
+The `bugarena` command and `python -m bugarena.rpc_worker` run the internal JSON-RPC worker directly. The gateway handles the MCP handshake and tool catalog. Both processes use standard input and output, so an idle terminal is normal.
 
 <details>
 <summary><strong>API keys and optional generation</strong></summary>

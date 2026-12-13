@@ -95,3 +95,9 @@ async def test_primary_tools_parity_with_live_mcp_server() -> None:
     assert live_names == BUGARENA_PRIMARY_TOOLS
     assert get_live_primary_tools() == BUGARENA_PRIMARY_TOOLS
     assert verify_primary_tools_parity() is True
+
+
+def test_primary_tools_parity_detects_worker_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mcp, "TOOL_NAMES", ("different_tool",))
+    assert get_live_primary_tools() == ("different_tool",)
+    assert not verify_primary_tools_parity(load_server=True)

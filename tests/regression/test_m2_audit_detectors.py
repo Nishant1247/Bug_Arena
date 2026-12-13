@@ -162,6 +162,5 @@ def test_no_hardcoded_developer_strings_in_audit_package() -> None:
     audit_dir = REPO_ROOT / "src" / "bugarena" / "audit"
     for py_file in sorted(audit_dir.glob("*.py")):
         text = py_file.read_text(encoding="utf-8")
-        assert "nisha" not in text.lower(), f"Hardcoded username in {py_file.name}"
         assert "bug-report ECC" not in text, f"Scratch path literal in {py_file.name}"
         assert '"bug_report"' not in text, f"Scratch path literal in {py_file.name}"

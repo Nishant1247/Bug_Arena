@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 
 from bugarena.browser import AccessPolicy, AuthorizationError, BrowserCursor, discover_browsers
-from bugarena.watch.focus import enumerate_pid_windows, get_foreground_hwnd, has_display
+from bugarena.watch.focus import (
+    enumerate_pid_windows,
+    get_foreground_hwnd,
+    has_display,
+    is_window_visible_on_screen,
+)
 from bugarena.watch.windows import (
     ANTI_THROTTLE_FLAGS,
     build_launch_args,
@@ -69,6 +74,11 @@ def test_access_policy_normalizes_default_ports_and_blocks_watch_port():
         pol.assert_action_allowed("navigate", target_url="http://127.0.0.1:51234/", blocked_ports={51234})
 
 
+def _owns_foreground(pid: int) -> bool:
+    foreground = get_foreground_hwnd()
+    return any(w["hwnd"] == foreground for w in enumerate_pid_windows(pid))
+
+
 @pytest.mark.watch
 @pytest.mark.asyncio
 async def test_live_visible_windows_survive_app_switching_and_no_focus_theft(tmp_path: Path):
@@ -102,7 +112,6 @@ async def test_live_visible_windows_survive_app_switching_and_no_focus_theft(tmp
 
         for idx, b in enumerate(installed):
             bounds = compute_tile_bounds(len(installed), idx, layout="tile_primary")
-            fg_before_launch = get_foreground_hwnd()
             cur = await BrowserCursor.launch(
                 browser_name=b.name,
                 executable=b.executable,
@@ -114,14 +123,14 @@ async def test_live_visible_windows_survive_app_switching_and_no_focus_theft(tmp
             try:
                 assert cur.headless is False
                 await cur.navigate(url, policy=policy)
-                fg_settled = get_foreground_hwnd()
                 # Check title prefix and visible non-minimized OS window on Windows
                 title = (
                     await cur.cdp.send("Runtime.evaluate", {"expression": "document.title", "returnByValue": True})
                 )["result"]["value"]
                 assert title.startswith(f"[mcp_{b.name}]"), f"Expected prefix on {title!r}"
 
-                if os.name == "nt" and cur.pid:
+                if os.name == "nt":
+                    assert cur.pid
                     wins = [w for w in enumerate_pid_windows(cur.pid) if w["title"]]
                     assert wins, f"Expected visible titled OS window for {b.name} (pid={cur.pid})"
                     assert all(not w["minimized"] for w in wins)
@@ -139,22 +148,32 @@ async def test_live_visible_windows_survive_app_switching_and_no_focus_theft(tmp
                 cover_proc = await asyncio.to_thread(
                     subprocess.Popen, cov_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
-                await asyncio.sleep(1.0)
-                fg_covered = get_foreground_hwnd()
+                if os.name == "nt":
+                    async with asyncio.timeout(10):
+                        while not is_window_visible_on_screen(cover_proc.pid) or _owns_foreground(cur.pid):
+                            await asyncio.sleep(0.1)
+                else:
+                    await asyncio.sleep(1.0)
 
                 res0 = await cur.cdp.send("Runtime.evaluate", {"expression": "window.__ticks", "returnByValue": True})
                 t0 = int(res0["result"]["value"])
-                # Perform a CDP step while covered and ensure foreground stays untouched
+                # Users can switch between other apps. Only the watched browser
+                # taking focus is a failure, including during the sampling period.
                 res_dom = await cur.cdp.send("Runtime.evaluate", {"expression": "document.visibilityState", "returnByValue": True})
                 assert res_dom["result"]["value"] == "visible"
-                await asyncio.sleep(2.5)
+                loop = asyncio.get_running_loop()
+                stop = loop.time() + 2.5
+                while (remaining := stop - loop.time()) > 0:
+                    if os.name == "nt":
+                        assert not _owns_foreground(cur.pid), f"{b.name} stole focus during CDP work"
+                    await asyncio.sleep(min(remaining, 0.1))
                 res1 = await cur.cdp.send("Runtime.evaluate", {"expression": "window.__ticks", "returnByValue": True})
                 ticks = int(res1["result"]["value"]) - t0
-                fg_after_step = get_foreground_hwnd()
 
                 assert ticks >= 22, f"{b.name} throttled while covered: {ticks}/25 ticks ({ticks * 4}%)"
                 if os.name == "nt":
-                    assert fg_after_step == fg_covered, f"{b.name} stole foreground focus during CDP work (before_launch={fg_before_launch}, settled={fg_settled})"
+                    assert not _owns_foreground(cur.pid), f"{b.name} stole focus during CDP work"
+                    assert is_window_visible_on_screen(cover_proc.pid)
             finally:
                 if cover_proc is not None:
                     await asyncio.to_thread(

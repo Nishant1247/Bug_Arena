@@ -56,7 +56,7 @@ def test_questionnaire_gate_forces_passive_when_neither_and_writes_scope(tmp_pat
     assert conf["session_token"]
     scope_md = Path(conf["scope_file"]).read_text(encoding="utf-8")
     assert "passive" in scope_md.lower()
-    urls_in_scope = re.findall(r"https?://[^\s)>\]\"']+", scope_md)
+    urls_in_scope = re.findall(r"https?://[^\s)>\]\"'`]+", scope_md)
     assert any(
         (parsed.scheme == "https" and parsed.hostname == "example.com")
         for parsed in (urlparse(u) for u in urls_in_scope)
